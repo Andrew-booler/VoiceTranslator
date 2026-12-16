@@ -26,6 +26,14 @@ internal static class LiveProbe
 
     private const string SampleAudioUrl = "https://g-adoc.alcasset.com/media/maas_docs/sfm-cn/zh/audios/6a4b3c2d1e0f9093.wav";
 
+    /// <summary>识别送音频节奏：16kHz/单声道/16bit，一帧 3200 字节 = 100ms，按 1:1 实时速率送入。</summary>
+    private const int AsrFrameBytes = 3200;
+    private const int AsrFrameIntervalMs = 100;
+    private const int AsrBytesPerMillisecond = 32;
+
+    /// <summary>finish-task 前的静音收尾，模拟 VAD 判定句尾后的静音。</summary>
+    private const int AsrSilenceMs = 300;
+
     public static async Task<int> RunAsync(AppConfiguration configuration)
     {
         Console.WriteLine("[live] 开始探针级鉴权验证（不启动 UI、不采集麦克风）…");
@@ -276,14 +284,18 @@ internal static class LiveProbe
         socket.Options.SetRequestHeader("Authorization", $"Bearer {asr.ApiKey}");
 
         var taskId = Guid.NewGuid().ToString("N");
-        var text = new StringBuilder();
+        var recognizedText = string.Empty;
+        var sentenceEvents = 0;
         double duration = 0;
         var stopwatch = Stopwatch.StartNew();
+        long connectMs = -1;
+        long finishSentMs = -1;
         long finalMs = -1;
 
         try
         {
             await socket.ConnectAsync(new Uri(endpoint), timeout.Token);
+            connectMs = stopwatch.ElapsedMilliseconds;
             await SendJsonAsync(socket, new
             {
                 header = new { action = "run-task", task_id = taskId, streaming = "duplex" },
@@ -300,10 +312,21 @@ internal static class LiveProbe
 
             var sender = Task.Run(async () =>
             {
-                foreach (var chunk in Chunk(pcm, 3200))
+                // 1:1 实时速率：每帧 3200 字节 = 100ms（16kHz/单声道/16bit），送完一帧等 100ms。
+                foreach (var chunk in Chunk(pcm, AsrFrameBytes))
                 {
                     await socket.SendAsync(chunk, WebSocketMessageType.Binary, true, timeout.Token);
-                    await Task.Delay(100, timeout.Token);
+                    await Task.Delay(AsrFrameIntervalMs, timeout.Token);
+                }
+
+                // 静音收尾：模拟 VAD 判定句尾后的静音，让服务端自然触发终结，而不是靠 finish-task 硬切。
+                var silenceBytes = AsrSilenceMs * AsrBytesPerMillisecond;
+                var silence = new byte[silenceBytes];
+                for (var offset = 0; offset < silenceBytes; offset += AsrFrameBytes)
+                {
+                    var size = Math.Min(AsrFrameBytes, silenceBytes - offset);
+                    await socket.SendAsync(silence.AsMemory(offset, size), WebSocketMessageType.Binary, true, timeout.Token);
+                    await Task.Delay(AsrFrameIntervalMs, timeout.Token);
                 }
 
                 await SendJsonAsync(socket, new
@@ -311,6 +334,7 @@ internal static class LiveProbe
                     header = new { action = "finish-task", task_id = taskId, streaming = "duplex" },
                     payload = new { input = new { } },
                 }, timeout.Token);
+                finishSentMs = stopwatch.ElapsedMilliseconds;
             }, timeout.Token);
 
             while (!timeout.IsCancellationRequested)
@@ -332,7 +356,10 @@ internal static class LiveProbe
                         && output.TryGetProperty("sentence", out var sentence)
                         && sentence.TryGetProperty("text", out var textElement))
                     {
-                        text.Append(textElement.GetString());
+                        // 服务端每条 result-generated 给的是该句的最新完整文本，必须覆盖而不是追加；
+                        // 追加会把同一句按事件次数重复拼接（表现为「多字/重复」）。
+                        recognizedText = textElement.GetString() ?? recognizedText;
+                        sentenceEvents++;
                     }
 
                     if (payloadElement.TryGetProperty("usage", out var usage)
@@ -362,8 +389,11 @@ internal static class LiveProbe
                 return false;
             }
 
-            var recognized = text.ToString().Trim();
-            Console.WriteLine($"[live] 识别：PASS 终结结果耗时 {finalMs}ms，识别文本「{recognized}」");
+            var recognized = recognizedText.Trim();
+            var finalizeMs = finishSentMs >= 0 ? finalMs - finishSentMs : -1;
+            Console.WriteLine($"[live] 识别：PASS 连接 {connectMs}ms，送音频（{pcm.Length / 32000.0:F2}s + {AsrSilenceMs}ms 静音收尾）至 finish-task 共 {finishSentMs}ms，总耗时 {finalMs}ms");
+            Console.WriteLine($"[live] 识别：终结延迟（finish-task 发出 → task-finished）{finalizeMs}ms，预算 P50 150ms / P95 350ms");
+            Console.WriteLine($"[live] 识别：识别文本「{recognized}」（result-generated {sentenceEvents} 次，按最新完整文本覆盖）");
             Console.WriteLine($"[live] 识别用量：音频 {duration:F2}s（服务端计费口径）");
             return recognized.Length > 0;
         }

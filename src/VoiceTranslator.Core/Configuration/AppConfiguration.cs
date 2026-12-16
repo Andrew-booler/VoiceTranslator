@@ -77,7 +77,9 @@ public sealed record MtConfiguration
 /// <summary>TTS 配置，键名前缀 providers.tts。</summary>
 public sealed record TtsConfiguration
 {
-    public const string DefaultType = "qwen3-tts-flash-realtime";
+    /// <summary>2026-12-16 实测可用：qwen-audio-3.1-tts-flash（原设计快照 qwen3-tts-flash-realtime 在该端点返回 InvalidParameter）。</summary>
+    public const string DefaultType = "qwen-audio-3.1-tts-flash";
+
     public const double DefaultSpeed = 1.0;
 
     public string Type { get; init; } = DefaultType;
