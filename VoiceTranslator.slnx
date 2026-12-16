@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/VoiceTranslator.Core/VoiceTranslator.Core.csproj" />
+    <Project Path="src/VoiceTranslator.Desktop/VoiceTranslator.Desktop.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/VoiceTranslator.Core.Tests/VoiceTranslator.Core.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,36 @@
+# 构建产物与本地工具链
+# artifacts/ 存放本地安装的 .NET SDK（artifacts/dotnet）、DOTNET_CLI_HOME 与 NuGet 缓存，体积约 GB 级，不得入库
+bin/
+obj/
+artifacts/
+publish/
+*.user
+*.suo
+.vs/
+
+# 运行期生成
+logs/
+*.log
+captures/
+recordings/
+session-*.json
+
+# 本地配置与密钥（不得入库）
+appsettings.Local.json
+secrets.json
+.env
+.env.*
+!.env.example
+
+# 测试与覆盖率
+TestResults/
+coverage/
+*.coverage
+*.trx
+
+# 工具与系统
+node_modules/
+__pycache__/
+.idea/
+.DS_Store
+Thumbs.db
