@@ -286,6 +286,8 @@ internal static class LiveProbe
         var taskId = Guid.NewGuid().ToString("N");
         var recognizedText = string.Empty;
         var sentenceEvents = 0;
+        var sentenceSamples = new List<string>();
+        var lastSentenceRaw = string.Empty;
         double duration = 0;
         var stopwatch = Stopwatch.StartNew();
         long connectMs = -1;
@@ -360,6 +362,13 @@ internal static class LiveProbe
                         // 追加会把同一句按事件次数重复拼接（表现为「多字/重复」）。
                         recognizedText = textElement.GetString() ?? recognizedText;
                         sentenceEvents++;
+
+                        var raw = sentence.GetRawText();
+                        lastSentenceRaw = raw;
+                        if (sentenceSamples.Count < 3)
+                        {
+                            sentenceSamples.Add(raw);
+                        }
                     }
 
                     if (payloadElement.TryGetProperty("usage", out var usage)
@@ -394,6 +403,15 @@ internal static class LiveProbe
             Console.WriteLine($"[live] 识别：PASS 连接 {connectMs}ms，送音频（{pcm.Length / 32000.0:F2}s + {AsrSilenceMs}ms 静音收尾）至 finish-task 共 {finishSentMs}ms，总耗时 {finalMs}ms");
             Console.WriteLine($"[live] 识别：终结延迟（finish-task 发出 → task-finished）{finalizeMs}ms，预算 P50 150ms / P95 350ms");
             Console.WriteLine($"[live] 识别：识别文本「{recognized}」（result-generated {sentenceEvents} 次，按最新完整文本覆盖）");
+            foreach (var sample in sentenceSamples)
+            {
+                Console.WriteLine($"[live] 识别事件样例：{ExtractMessage(sample)}");
+            }
+
+            if (lastSentenceRaw.Length > 0 && sentenceSamples.All(sample => sample != lastSentenceRaw))
+            {
+                Console.WriteLine($"[live] 识别末条事件：{ExtractMessage(lastSentenceRaw)}");
+            }
             Console.WriteLine($"[live] 识别用量：音频 {duration:F2}s（服务端计费口径）");
             return recognized.Length > 0;
         }
