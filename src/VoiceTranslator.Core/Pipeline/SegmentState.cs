@@ -46,6 +46,9 @@ public enum SegmentDropReason
     /// <summary>待播积压，丢弃最旧段（FR-404）。</summary>
     PlaybackBacklog,
 
+    /// <summary>所在阶段处于熔断暂停期，段未被处理（FR-507、docs/翻译流水线设计.md §5.2）。</summary>
+    StagePaused,
+
     /// <summary>会话停止或被取消。</summary>
     SessionStopped,
 }

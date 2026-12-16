@@ -359,6 +359,88 @@ public sealed class SegmentSchedulerTests
         Assert.Equal(0, scheduler.PendingCount);
     }
 
+    [Fact]
+    public async Task Circuit_Trips_On_Consecutive_Translation_Failures_And_Drops_Segments_During_Pause()
+    {
+        var clock = new ManualClock();
+        var failing = new HashSet<string> { "S1", "S2" };
+        var queue = GenerousQueue();
+        await using var scheduler = new SegmentScheduler(
+            new ProbeRecognizer(finishDelayMs: 5),
+            new ProbeTranslator(5, text => failing.Contains(text)),
+            new ISpeechSynthesizer[] { new ProbeSynthesizer(_ => 2, frameDelayMs: 1) },
+            queue,
+            clock: () => clock.Now,
+            circuitOptions: new StageCircuitOptions
+            {
+                FailureThreshold = 2,
+                PauseDuration = TimeSpan.FromMilliseconds(500),
+            });
+
+        for (var index = 1; index <= 2; index++)
+        {
+            var segment = NewSegment(index);
+            scheduler.Submit(segment, Audio(index));
+            await PlayToEndAsync(scheduler, queue);
+            Assert.Equal(SegmentDropReason.TranslationFailed, segment.DropReason);
+        }
+
+        Assert.Equal(1, scheduler.CircuitBreakerTrips);
+        Assert.True(scheduler.TryGetStagePause(PipelineStage.Translation, out var remaining));
+        Assert.True(remaining > TimeSpan.Zero && remaining <= TimeSpan.FromMilliseconds(500));
+
+        // 暂停期内的段直接以 StagePaused 丢弃，不进入翻译。
+        var duringPause = NewSegment(3);
+        scheduler.Submit(duringPause, Audio(3));
+        await PlayToEndAsync(scheduler, queue);
+
+        Assert.Equal(SegmentState.Dropped, duringPause.State);
+        Assert.Equal(SegmentDropReason.StagePaused, duringPause.DropReason);
+        Assert.Null(duringPause.TranslationStartedAt);
+        Assert.Contains("翻译", duringPause.DropDetail);
+        Assert.Contains("剩余", duringPause.DropDetail);
+        Assert.Equal(1, scheduler.StagePausedDrops);
+
+        // 暂停到期后恢复：新段正常走完，触发次数不再增加（D-02 不补历史段）。
+        clock.Advance(TimeSpan.FromMilliseconds(500));
+        failing.Clear();
+        var resumed = NewSegment(4);
+        scheduler.Submit(resumed, Audio(4));
+        await PlayToEndAsync(scheduler, queue);
+
+        Assert.Equal(SegmentState.Completed, resumed.State);
+        Assert.False(scheduler.TryGetStagePause(PipelineStage.Translation, out _));
+        Assert.Equal(1, scheduler.CircuitBreakerTrips);
+    }
+
+    [Fact]
+    public async Task Echo_Suppressed_Segment_Does_Not_Count_As_Stage_Failure()
+    {
+        var queue = GenerousQueue();
+        var spy = new SpyEchoSuppressor(
+            text => text == "S1" ? EchoDecision.Suppressed(EchoSuppressionStrategy.TextSimilarity) : EchoDecision.Accept);
+        await using var scheduler = new SegmentScheduler(
+            new ProbeRecognizer(finishDelayMs: 5),
+            new ProbeTranslator(5, null),
+            new ISpeechSynthesizer[] { new ProbeSynthesizer(_ => 2, frameDelayMs: 1) },
+            queue,
+            echoSuppressor: spy,
+            circuitOptions: new StageCircuitOptions
+            {
+                FailureThreshold = 1,
+                PauseDuration = TimeSpan.FromSeconds(30),
+            });
+
+        var segment = NewSegment(1);
+        scheduler.Submit(segment, Audio(1));
+        await PlayToEndAsync(scheduler, queue);
+
+        Assert.Equal(SegmentDropReason.EchoSuppressed, segment.DropReason);
+        Assert.Equal(0, scheduler.CircuitBreakerTrips);
+        Assert.False(scheduler.TryGetStagePause(PipelineStage.Translation, out _));
+        Assert.Equal(0L, scheduler.StagePausedDrops);
+    }
+
     /// <summary>模拟播放线程：按帧取用、报告首帧/末帧，直到所有段到终态。</summary>
     private static async Task<PlaybackLog> PlayToEndAsync(SegmentScheduler scheduler, PlaybackQueue queue, int delayPerFrameMs = 0)
     {
@@ -656,5 +738,15 @@ public sealed class SegmentSchedulerTests
         }
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    /// <summary>可控时钟：熔断暂停期不依赖真实等待，由用例显式推进。</summary>
+    private sealed class ManualClock
+    {
+        private long _ticks;
+
+        public TimeSpan Now => TimeSpan.FromTicks(Interlocked.Read(ref _ticks));
+
+        public void Advance(TimeSpan delta) => Interlocked.Add(ref _ticks, delta.Ticks);
     }
 }

@@ -26,6 +26,7 @@ public sealed class SegmentScheduler : IAsyncDisposable
     private readonly SynthesisStage[] _synthesisStages;
     private readonly PlaybackQueue _playback;
     private readonly IEchoSuppressor? _echoSuppressor;
+    private readonly StageCircuitBreaker _circuit;
     private readonly Func<TimeSpan> _clock;
 
     private readonly SemaphoreSlim _recognitionGate = new(1, 1);
@@ -44,6 +45,7 @@ public sealed class SegmentScheduler : IAsyncDisposable
     private TaskCompletionSource _idle = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _outstanding;
     private long _backlogDrops;
+    private long _stagePausedDrops;
     private int _translationActive;
     private int _maxTranslationActive;
     private int _synthesisActive;
@@ -61,6 +63,10 @@ public sealed class SegmentScheduler : IAsyncDisposable
     /// 回声抑制策略（D-17）：在 <see cref="SegmentState.Recognized"/> 之后、投递翻译之前判定，
     /// 命中即以 <see cref="SegmentDropReason.EchoSuppressed"/> 丢弃该段。为 null 时不判定（不播报模式与取证入口）。
     /// </param>
+    /// <param name="circuitOptions">
+    /// 阶段熔断参数（docs/翻译流水线设计.md §5.2）：同一阶段连续失败达到阈值后暂停该阶段，
+    /// 期间进入该阶段的段以 <see cref="SegmentDropReason.StagePaused"/> 丢弃。为 null 时用设计默认值（5 段 / 30s）。
+    /// </param>
     public SegmentScheduler(
         ISpeechRecognizer recognizer,
         ITranslator translator,
@@ -68,7 +74,8 @@ public sealed class SegmentScheduler : IAsyncDisposable
         PlaybackQueue playbackQueue,
         SegmentTimeouts? timeouts = null,
         Func<TimeSpan>? clock = null,
-        IEchoSuppressor? echoSuppressor = null)
+        IEchoSuppressor? echoSuppressor = null,
+        StageCircuitOptions? circuitOptions = null)
     {
         ArgumentNullException.ThrowIfNull(recognizer);
         ArgumentNullException.ThrowIfNull(translator);
@@ -93,6 +100,7 @@ public sealed class SegmentScheduler : IAsyncDisposable
 
         _playback = playbackQueue;
         _echoSuppressor = echoSuppressor;
+        _circuit = new StageCircuitBreaker(circuitOptions);
         _recognition = new RecognitionStage(recognizer, resolvedTimeouts, _clock);
         _translation = new TranslationStage(translator, resolvedTimeouts, _clock);
         _synthesisStages = synthesizers.Select(client => new SynthesisStage(client, resolvedTimeouts, _clock)).ToArray();
@@ -149,6 +157,16 @@ public sealed class SegmentScheduler : IAsyncDisposable
 
     /// <summary>观测到的合成最大并发（等于合成客户端池大小）。</summary>
     public int MaxSynthesisConcurrency => Volatile.Read(ref _maxSynthesisActive);
+
+    /// <summary>阶段熔断累计触发次数（FR-507、docs/翻译流水线设计.md §5.2）。</summary>
+    public int CircuitBreakerTrips => _circuit.Trips;
+
+    /// <summary>因阶段处于熔断暂停期而被丢弃的段数累计（docs/翻译流水线设计.md §5.2）。</summary>
+    public long StagePausedDrops => Interlocked.Read(ref _stagePausedDrops);
+
+    /// <summary>查询某阶段当前的暂停剩余时长；已过暂停期会在本次查询时恢复。</summary>
+    public bool TryGetStagePause(PipelineStage stage, out TimeSpan remaining) =>
+        _circuit.IsPaused(stage, _clock(), out remaining);
 
     /// <summary>
     /// 提交一段：立即返回，不等待任何阶段完成（NFR-07）。段音频必须是已统一的 16kHz / 单声道 / 16bit PCM（D-09）。
@@ -313,6 +331,7 @@ public sealed class SegmentScheduler : IAsyncDisposable
         try
         {
             var sourceText = await RecognizeAsync(feed, pcm, token);
+            RecordStageOutcome(PipelineStage.Recognition, segment);
             if (segment.State == SegmentState.Dropped)
             {
                 return;
@@ -333,6 +352,7 @@ public sealed class SegmentScheduler : IAsyncDisposable
             }
 
             var translatedText = await TranslateAsync(segment, sourceText, token);
+            RecordStageOutcome(PipelineStage.Translation, segment);
             if (segment.State == SegmentState.Dropped)
             {
                 return;
@@ -389,6 +409,11 @@ public sealed class SegmentScheduler : IAsyncDisposable
 
     private async Task<string> RecognizeAsync(Feed feed, byte[] pcm, CancellationToken token)
     {
+        if (RejectIfStagePaused(feed.Segment, PipelineStage.Recognition))
+        {
+            return string.Empty;
+        }
+
         await _recognitionGate.WaitAsync(token);
         try
         {
@@ -402,6 +427,11 @@ public sealed class SegmentScheduler : IAsyncDisposable
 
     private async Task<string> TranslateAsync(Segment segment, string sourceText, CancellationToken token)
     {
+        if (RejectIfStagePaused(segment, PipelineStage.Translation))
+        {
+            return string.Empty;
+        }
+
         await _translationGate.WaitAsync(token);
         UpdateMax(ref _maxTranslationActive, Interlocked.Increment(ref _translationActive));
         try
@@ -417,6 +447,11 @@ public sealed class SegmentScheduler : IAsyncDisposable
 
     private async Task SynthesizeAsync(Feed feed, string translatedText, CancellationToken token)
     {
+        if (RejectIfStagePaused(feed.Segment, PipelineStage.Synthesis))
+        {
+            return;
+        }
+
         await _synthesisGate.WaitAsync(token);
         var index = -1;
         UpdateMax(ref _maxSynthesisActive, Interlocked.Increment(ref _synthesisActive));
@@ -436,6 +471,8 @@ public sealed class SegmentScheduler : IAsyncDisposable
                     return ValueTask.CompletedTask;
                 },
                 token);
+
+            RecordStageOutcome(PipelineStage.Synthesis, feed.Segment);
         }
         finally
         {
@@ -448,6 +485,51 @@ public sealed class SegmentScheduler : IAsyncDisposable
             _synthesisGate.Release();
         }
     }
+
+    /// <summary>
+    /// 阶段入口的熔断检查（docs/翻译流水线设计.md §5.2）：暂停期内直接丢段，不占用阶段闸门，
+    /// 避免暂停结束后补处理历史段（D-02）。
+    /// </summary>
+    private bool RejectIfStagePaused(Segment segment, PipelineStage stage)
+    {
+        if (!_circuit.IsPaused(stage, _clock(), out var remaining))
+        {
+            return false;
+        }
+
+        Interlocked.Increment(ref _stagePausedDrops);
+        DropIfRunning(
+            segment,
+            SegmentDropReason.StagePaused,
+            $"{stage.ToDisplayName()}阶段连续失败触发熔断（FR-507），暂停中（剩余 {remaining.TotalMilliseconds:F0}ms）："
+            + "该段不处理，恢复后只处理新段（D-02）。");
+        return true;
+    }
+
+    /// <summary>
+    /// 把阶段完成后的段状态折算成熔断计数：只有阶段自身的失败原因计入连续失败；
+    /// 会话取消、积压丢弃、回声抑制等与阶段健康无关的终态不改计数（§5.2）。
+    /// </summary>
+    private void RecordStageOutcome(PipelineStage stage, Segment segment)
+    {
+        if (segment.State != SegmentState.Dropped)
+        {
+            _circuit.RecordSuccess(stage);
+            return;
+        }
+
+        if (segment.DropReason == FailureReasonOf(stage))
+        {
+            _circuit.RecordFailure(stage, _clock());
+        }
+    }
+
+    private static SegmentDropReason FailureReasonOf(PipelineStage stage) => stage switch
+    {
+        PipelineStage.Recognition => SegmentDropReason.RecognitionFailed,
+        PipelineStage.Translation => SegmentDropReason.TranslationFailed,
+        _ => SegmentDropReason.SynthesisFailed,
+    };
 
     /// <summary>合成产出的帧：轮到该段时直接进播放队列，否则先按序缓存（等价于下一段预取）。</summary>
     private void EmitFrame(Feed feed, ReadOnlyMemory<byte> frame)
