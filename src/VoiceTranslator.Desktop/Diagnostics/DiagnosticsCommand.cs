@@ -17,6 +17,7 @@ internal static class DiagnosticsCommand
             "--verify-loopback" => LoopbackCheck.Run(ParseSeconds(args)),
             "--verify-capture" => CaptureCheck.Run(args),
             "--verify-vad" => VadCheck.Run(args),
+            "--verify-pipeline" => PipelineCheck.RunAsync().GetAwaiter().GetResult(),
             "--verify-providers" => ProviderConnectivityCheck.RunAsync(configuration.Configuration).GetAwaiter().GetResult(),
             "--verify-all" => RunAll(args, configuration),
             _ => Usage(),
@@ -50,6 +51,7 @@ internal static class DiagnosticsCommand
         Console.WriteLine("  VoiceTranslator.Desktop --verify-loopback [秒数]   验证 WASAPI 环回采集（默认 5 秒）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-capture [秒数] [--mic] 验证采集→下混/重采样→环形缓冲（默认系统混音 5 秒）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-vad [wav]       验证 VAD 切句与静音门限（默认合成信号）");
+        Console.WriteLine("  VoiceTranslator.Desktop --verify-pipeline       验证三段并行管线与播放队列（全替身，无声无网络）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-providers        验证 ASR / 翻译 / TTS 端点可达性");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-all [秒数]       依次执行以上三项");
         Console.WriteLine();

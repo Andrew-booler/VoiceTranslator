@@ -16,14 +16,14 @@ public sealed record SegmentTimeouts(TimeSpan RecognitionFinalize, TimeSpan Tran
 /// 单段闭环：ASR → 翻译 → TTS（D-03），按 docs/翻译流水线设计.md §1 推进段状态并记录打点。
 /// 采集、切句与播放都在调用方：Core 只接收已统一的 16kHz / 单声道 / 16bit PCM（D-09）。
 /// 单段失败只把该段标为 Dropped 并返回，不抛异常给调用方（FR-205、NFR-12）；调用方取消除外。
+/// 跨段并行与播放队列见 <see cref="SegmentScheduler"/>。
 /// </summary>
 public sealed class SegmentPipeline
 {
-    private readonly ISpeechRecognizer _recognizer;
-    private readonly ITranslator _translator;
-    private readonly ISpeechSynthesizer _synthesizer;
+    private readonly RecognitionStage _recognition;
+    private readonly TranslationStage _translation;
+    private readonly SynthesisStage _synthesis;
     private readonly Func<TimeSpan> _clock;
-    private readonly SegmentTimeouts _timeouts;
 
     /// <param name="clock">会话单调时钟；默认从构造时开始计时（禁止使用本地时间，见 FR-702）。</param>
     public SegmentPipeline(
@@ -33,10 +33,7 @@ public sealed class SegmentPipeline
         SegmentTimeouts? timeouts = null,
         Func<TimeSpan>? clock = null)
     {
-        _recognizer = recognizer;
-        _translator = translator;
-        _synthesizer = synthesizer;
-        _timeouts = timeouts ?? SegmentTimeouts.Default;
+        var resolvedTimeouts = timeouts ?? SegmentTimeouts.Default;
 
         if (clock is null)
         {
@@ -47,6 +44,10 @@ public sealed class SegmentPipeline
         {
             _clock = clock;
         }
+
+        _recognition = new RecognitionStage(recognizer, resolvedTimeouts, _clock);
+        _translation = new TranslationStage(translator, resolvedTimeouts, _clock);
+        _synthesis = new SynthesisStage(synthesizer, resolvedTimeouts, _clock);
     }
 
     /// <summary>当前会话时间（单调时钟）。</summary>
@@ -66,7 +67,7 @@ public sealed class SegmentPipeline
         ArgumentNullException.ThrowIfNull(audio);
         ArgumentNullException.ThrowIfNull(onAudioFrame);
 
-        var sourceText = await RecognizeAsync(segment, audio, cancellationToken);
+        var sourceText = await _recognition.RunAsync(segment, audio, cancellationToken);
         if (segment.State == SegmentState.Dropped)
         {
             return segment;
@@ -81,7 +82,7 @@ public sealed class SegmentPipeline
 
         segment.SetSourceText(sourceText);
 
-        var translatedText = await TranslateAsync(segment, sourceText, cancellationToken);
+        var translatedText = await _translation.RunAsync(segment, sourceText, cancellationToken);
         if (segment.State == SegmentState.Dropped)
         {
             return segment;
@@ -90,7 +91,22 @@ public sealed class SegmentPipeline
         segment.Advance(SegmentState.Translated, _clock());
         segment.SetTranslatedText(translatedText);
 
-        await SynthesizeAsync(segment, translatedText, onAudioFrame, cancellationToken);
+        var playing = false;
+        await _synthesis.RunAsync(
+            segment,
+            translatedText,
+            async (frame, token) =>
+            {
+                // SL 终点是「首帧送入输出设备」：先交给播放回调（入队/重采样），再打点。
+                await onAudioFrame(frame, token);
+                if (!playing)
+                {
+                    playing = true;
+                    segment.Advance(SegmentState.Playing, _clock());
+                }
+            },
+            cancellationToken);
+
         if (segment.State == SegmentState.Dropped)
         {
             return segment;
@@ -98,123 +114,5 @@ public sealed class SegmentPipeline
 
         segment.Advance(SegmentState.Completed, _clock());
         return segment;
-    }
-
-    private async Task<string> RecognizeAsync(
-        Segment segment,
-        IAsyncEnumerable<ReadOnlyMemory<byte>> audio,
-        CancellationToken cancellationToken)
-    {
-        segment.Advance(SegmentState.Recognizing, _clock());
-
-        try
-        {
-            await using var session = await _recognizer.StartSessionAsync(cancellationToken);
-            await foreach (var frame in audio.WithCancellation(cancellationToken))
-            {
-                await session.SendAsync(frame, cancellationToken);
-            }
-
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(_timeouts.RecognitionFinalize);
-            return await session.FinishAsync(timeout.Token);
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            segment.Drop(SegmentDropReason.RecognitionFailed, _clock(), $"识别终结超时（{_timeouts.RecognitionFinalize.TotalMilliseconds:F0}ms，FR-205）。");
-            return string.Empty;
-        }
-        catch (OperationCanceledException)
-        {
-            segment.Drop(SegmentDropReason.SessionStopped, _clock(), "会话已取消。");
-            throw;
-        }
-        catch (ProviderException ex)
-        {
-            segment.Drop(SegmentDropReason.RecognitionFailed, _clock(), ex.Message);
-            return string.Empty;
-        }
-    }
-
-    private async Task<string> TranslateAsync(Segment segment, string sourceText, CancellationToken cancellationToken)
-    {
-        segment.Advance(SegmentState.Translating, _clock());
-
-        try
-        {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(_timeouts.Translation);
-            return await _translator.TranslateAsync(
-                sourceText,
-                segment.SourceLanguage,
-                segment.TargetLanguage,
-                timeout.Token);
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            segment.Drop(SegmentDropReason.TranslationFailed, _clock(), $"翻译超时（{_timeouts.Translation.TotalMilliseconds:F0}ms，FR-304）。");
-            return string.Empty;
-        }
-        catch (OperationCanceledException)
-        {
-            segment.Drop(SegmentDropReason.SessionStopped, _clock(), "会话已取消。");
-            throw;
-        }
-        catch (ProviderException ex)
-        {
-            segment.Drop(SegmentDropReason.TranslationFailed, _clock(), ex.Message);
-            return string.Empty;
-        }
-    }
-
-    private async Task SynthesizeAsync(
-        Segment segment,
-        string translatedText,
-        Func<ReadOnlyMemory<byte>, CancellationToken, ValueTask> onAudioFrame,
-        CancellationToken cancellationToken)
-    {
-        segment.Advance(SegmentState.Synthesizing, _clock());
-
-        try
-        {
-            // 首包超时只约束「第一帧」；拿到首帧后不再计时，避免长句被整段超时切断。
-            using var firstFrameTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            firstFrameTimeout.CancelAfter(_timeouts.SynthesisFirstFrame);
-
-            var playing = false;
-            await foreach (var frame in _synthesizer.SynthesizeAsync(translatedText, firstFrameTimeout.Token))
-            {
-                if (!playing)
-                {
-                    firstFrameTimeout.CancelAfter(Timeout.InfiniteTimeSpan);
-                    segment.MarkSynthesisFirstFrame(_clock());
-                    // SL 终点是「首帧送入输出设备」：先交给播放回调（入队/重采样），再打点。
-                    await onAudioFrame(frame, cancellationToken);
-                    segment.Advance(SegmentState.Playing, _clock());
-                    playing = true;
-                    continue;
-                }
-
-                await onAudioFrame(frame, cancellationToken);
-            }
-
-            if (!playing)
-            {
-                segment.Drop(SegmentDropReason.SynthesisFailed, _clock(), "合成未返回任何音频帧（FR-401）。");
-            }
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            segment.Drop(SegmentDropReason.SynthesisFailed, _clock(), $"合成首包超时（{_timeouts.SynthesisFirstFrame.TotalMilliseconds:F0}ms，FR-507）。");
-        }
-        catch (OperationCanceledException)
-        {
-            segment.Drop(SegmentDropReason.SessionStopped, _clock(), "会话已取消。");
-            throw;
-        }
-        catch (ProviderException ex)
-        {
-            segment.Drop(SegmentDropReason.SynthesisFailed, _clock(), ex.Message);
-        }
     }
 }

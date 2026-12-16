@@ -1,0 +1,496 @@
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using VoiceTranslator.Core.Audio;
+using VoiceTranslator.Core.Pipeline;
+using VoiceTranslator.Core.Providers;
+
+namespace VoiceTranslator.Core.Tests;
+
+public sealed class SegmentSchedulerTests
+{
+    private const int FrameBytes = PlaybackQueue.DefaultFrameBytes;
+
+    private static Segment NewSegment(int index) =>
+        new($"s-{index:D6}", Language.Zh, TimeSpan.Zero, TimeSpan.FromMilliseconds(10));
+
+    /// <summary>段音频：首字节写入段号，替身识别器据此产出「S{段号}」。</summary>
+    private static byte[] Audio(int index, int frames = 1)
+    {
+        var pcm = new byte[frames * FrameBytes];
+        pcm[0] = (byte)index;
+        return pcm;
+    }
+
+    private static PlaybackQueue GenerousQueue() => new(maxPendingAudioMs: 60_000, maxPendingSegments: 16);
+
+    private static SegmentScheduler NewScheduler(
+        ISpeechRecognizer recognizer,
+        ITranslator translator,
+        IReadOnlyList<ISpeechSynthesizer> synthesizers,
+        PlaybackQueue queue) => new(recognizer, translator, synthesizers, queue);
+
+    [Fact]
+    public async Task Cross_Segment_Stages_Overlap_While_Recognition_Stays_Serial()
+    {
+        var recognizer = new ProbeRecognizer(finishDelayMs: 60);
+        var translator = new ProbeTranslator(delayMs: 100, failFor: null);
+        var queue = GenerousQueue();
+        await using var scheduler = NewScheduler(
+            recognizer,
+            translator,
+            new ISpeechSynthesizer[] { new ProbeSynthesizer(_ => 2, frameDelayMs: 5) },
+            queue);
+
+        var segments = Enumerable.Range(1, 3).Select(NewSegment).ToArray();
+        for (var index = 0; index < segments.Length; index++)
+        {
+            scheduler.Submit(segments[index], Audio(index + 1));
+        }
+
+        await PlayToEndAsync(scheduler, queue);
+
+        Assert.All(segments, segment => Assert.Equal(SegmentState.Completed, segment.State));
+        Assert.Equal(1, recognizer.MaxConcurrent);
+        Assert.Equal(2, translator.MaxConcurrent);
+        Assert.Equal(2, scheduler.MaxTranslationConcurrency);
+
+        // 段 2 的识别在段 1 合成开始之前就已经在跑：跨段流水成立。
+        Assert.True(
+            segments[1].RecognitionStartedAt < segments[0].SynthesisStartedAt,
+            $"段 2 识别 {segments[1].RecognitionStartedAt} 应早于段 1 合成 {segments[0].SynthesisStartedAt}。");
+    }
+
+    [Fact]
+    public async Task Translation_Concurrency_Is_Capped_At_Two()
+    {
+        var translator = new ProbeTranslator(delayMs: 80, failFor: null);
+        var queue = GenerousQueue();
+        await using var scheduler = NewScheduler(
+            new ProbeRecognizer(finishDelayMs: 5),
+            translator,
+            new ISpeechSynthesizer[] { new ProbeSynthesizer(_ => 1, frameDelayMs: 1) },
+            queue);
+
+        var segments = Enumerable.Range(1, 5).Select(NewSegment).ToArray();
+        for (var index = 0; index < segments.Length; index++)
+        {
+            scheduler.Submit(segments[index], Audio(index + 1));
+        }
+
+        await PlayToEndAsync(scheduler, queue);
+
+        Assert.All(segments, segment => Assert.Equal(SegmentState.Completed, segment.State));
+        Assert.True(translator.MaxConcurrent <= SegmentScheduler.DefaultTranslationConcurrency);
+        Assert.True(translator.MaxConcurrent >= 2, $"翻译未出现并行（最大并发 {translator.MaxConcurrent}）。");
+    }
+
+    [Fact]
+    public async Task Synthesis_Concurrency_Follows_Client_Pool()
+    {
+        var clients = new[]
+        {
+            new ProbeSynthesizer(_ => 4, frameDelayMs: 20),
+            new ProbeSynthesizer(_ => 4, frameDelayMs: 20),
+        };
+        var queue = GenerousQueue();
+        await using var scheduler = NewScheduler(new ProbeRecognizer(finishDelayMs: 5), new ProbeTranslator(5, null), clients, queue);
+
+        var segments = Enumerable.Range(1, 4).Select(NewSegment).ToArray();
+        for (var index = 0; index < segments.Length; index++)
+        {
+            scheduler.Submit(segments[index], Audio(index + 1));
+        }
+
+        await PlayToEndAsync(scheduler, queue);
+
+        Assert.All(segments, segment => Assert.Equal(SegmentState.Completed, segment.State));
+        Assert.Equal(2, scheduler.MaxSynthesisConcurrency);
+        Assert.All(clients, client => Assert.Equal(1, client.MaxConcurrent));
+    }
+
+    [Fact]
+    public async Task Playback_Order_Follows_Submission_Even_If_Later_Segment_Is_Ready_First()
+    {
+        // 段 1 合成慢、段 2 合成快：段 2 的首帧先产出，但播放必须先出段 1。
+        var synthesizer = new ProbeSynthesizer(text => text == "T1" ? 6 : 1, frameDelayMs: 10);
+        var queue = GenerousQueue();
+        await using var scheduler = NewScheduler(new ProbeRecognizer(finishDelayMs: 5), new ProbeTranslator(5, null), new[] { synthesizer }, queue);
+
+        var first = NewSegment(1);
+        var second = NewSegment(2);
+        scheduler.Submit(first, Audio(1));
+        scheduler.Submit(second, Audio(2));
+
+        var log = await PlayToEndAsync(scheduler, queue);
+
+        Assert.Equal(new[] { "s-000001", "s-000002" }, log.Order.Distinct().ToArray());
+        Assert.True(log.Order.Count(id => id == "s-000001") >= 6, "段 1 的 6 帧应全部排在段 2 之前。");
+        Assert.Equal("s-000002", log.Order[^1]);
+        Assert.All(new[] { first, second }, segment => Assert.Equal(SegmentState.Completed, segment.State));
+    }
+
+    [Fact]
+    public async Task Backlog_Drops_Oldest_Unstarted_Segments_And_Keeps_Playing_One()
+    {
+        // 播放远慢于合成：段 2、段 3 在段 1 还在播时就已经排在队列里，构成积压。
+        var queue = new PlaybackQueue(maxPendingAudioMs: 60_000, maxPendingSegments: 2);
+        var synthesizer = new ProbeSynthesizer(_ => 10, frameDelayMs: 0);
+        await using var scheduler = NewScheduler(new ProbeRecognizer(finishDelayMs: 5), new ProbeTranslator(5, null), new[] { synthesizer }, queue);
+
+        var first = NewSegment(1);
+        scheduler.Submit(first, Audio(1));
+        var firstFrame = await WaitForFirstFrameAsync(queue);
+        Assert.True(firstFrame.IsSegmentFirst);
+        Assert.True(scheduler.NotifySegmentPlaying(firstFrame.SegmentId));
+
+        var second = NewSegment(2);
+        var third = NewSegment(3);
+        var fourth = NewSegment(4);
+        scheduler.Submit(second, Audio(2));
+        scheduler.Submit(third, Audio(3));
+        scheduler.Submit(fourth, Audio(4));
+
+        var log = await PlayToEndAsync(scheduler, queue, delayPerFrameMs: 50);
+
+        Assert.Equal(SegmentState.Completed, first.State);
+        Assert.Equal(SegmentState.Dropped, second.State);
+        Assert.Equal(SegmentDropReason.PlaybackBacklog, second.DropReason);
+        Assert.Equal(SegmentState.Dropped, third.State);
+        Assert.Equal(SegmentDropReason.PlaybackBacklog, third.DropReason);
+        Assert.Equal(SegmentState.Completed, fourth.State);
+        Assert.Equal(2, scheduler.BacklogDrops);
+        Assert.Equal(new[] { "s-000001", "s-000004" }, log.Order.Distinct().ToArray());
+    }
+
+    [Fact]
+    public async Task Segment_Failure_Does_Not_Block_Later_Segments()
+    {
+        var translator = new ProbeTranslator(delayMs: 5, failFor: text => text == "S2");
+        var queue = GenerousQueue();
+        await using var scheduler = NewScheduler(
+            new ProbeRecognizer(finishDelayMs: 5),
+            translator,
+            new ISpeechSynthesizer[] { new ProbeSynthesizer(_ => 2, frameDelayMs: 1) },
+            queue);
+
+        var segments = Enumerable.Range(1, 3).Select(NewSegment).ToArray();
+        for (var index = 0; index < segments.Length; index++)
+        {
+            scheduler.Submit(segments[index], Audio(index + 1));
+        }
+
+        var log = await PlayToEndAsync(scheduler, queue);
+
+        Assert.Equal(SegmentState.Completed, segments[0].State);
+        Assert.Equal(SegmentState.Dropped, segments[1].State);
+        Assert.Equal(SegmentDropReason.TranslationFailed, segments[1].DropReason);
+        Assert.Equal(SegmentState.Completed, segments[2].State);
+        Assert.Equal(new[] { "s-000001", "s-000003" }, log.Order.Distinct().ToArray());
+        Assert.Equal(0, scheduler.BacklogDrops);
+    }
+
+    [Fact]
+    public async Task Underruns_Are_Counted_When_Synthesis_Is_Slower_Than_Playback()
+    {
+        var queue = GenerousQueue();
+        await using var scheduler = NewScheduler(
+            new ProbeRecognizer(finishDelayMs: 5),
+            new ProbeTranslator(5, null),
+            new ISpeechSynthesizer[] { new ProbeSynthesizer(_ => 2, frameDelayMs: 40) },
+            queue);
+
+        var segment = NewSegment(1);
+        scheduler.Submit(segment, Audio(1));
+
+        await PlayToEndAsync(scheduler, queue);
+
+        Assert.Equal(SegmentState.Completed, segment.State);
+        Assert.True(queue.Underruns > 0, "合成慢于播放时应出现欠载补静音。");
+    }
+
+    [Fact]
+    public async Task Played_Segment_Completes_With_Latency_And_Text()
+    {
+        var queue = GenerousQueue();
+        await using var scheduler = NewScheduler(
+            new ProbeRecognizer(finishDelayMs: 5),
+            new ProbeTranslator(5, null),
+            new ISpeechSynthesizer[] { new ProbeSynthesizer(_ => 2, frameDelayMs: 1) },
+            queue);
+
+        var segment = NewSegment(1);
+        scheduler.Submit(segment, Audio(1));
+        await PlayToEndAsync(scheduler, queue);
+
+        Assert.Equal(SegmentState.Completed, segment.State);
+        Assert.Equal("S1", segment.SourceText);
+        Assert.Equal("T1", segment.TranslatedText);
+        Assert.NotNull(segment.SynthesisFirstFrameAt);
+        Assert.NotNull(segment.FirstPlaybackFrameSubmittedAt);
+        Assert.NotNull(segment.EndedAt);
+        Assert.NotNull(segment.Latency);
+        Assert.True(segment.Latency > TimeSpan.Zero);
+        Assert.Equal(0, scheduler.PendingCount);
+    }
+
+    [Fact]
+    public async Task Dispose_Drops_Pending_Segments_As_Session_Stopped()
+    {
+        var recognizer = new ProbeRecognizer(finishDelayMs: 5_000);
+        var queue = GenerousQueue();
+        var scheduler = NewScheduler(
+            recognizer,
+            new ProbeTranslator(5, null),
+            new ISpeechSynthesizer[] { new ProbeSynthesizer(_ => 1, frameDelayMs: 1) },
+            queue);
+
+        var first = NewSegment(1);
+        var second = NewSegment(2);
+        scheduler.Submit(first, Audio(1));
+        scheduler.Submit(second, Audio(2));
+        await Task.Delay(50);
+
+        await scheduler.DisposeAsync();
+
+        Assert.Equal(SegmentState.Dropped, first.State);
+        Assert.Equal(SegmentDropReason.SessionStopped, first.DropReason);
+        Assert.Equal(SegmentState.Dropped, second.State);
+        Assert.Equal(SegmentDropReason.SessionStopped, second.DropReason);
+        Assert.Equal(0, scheduler.PendingCount);
+    }
+
+    /// <summary>模拟播放线程：按帧取用、报告首帧/末帧，直到所有段到终态。</summary>
+    private static async Task<PlaybackLog> PlayToEndAsync(SegmentScheduler scheduler, PlaybackQueue queue, int delayPerFrameMs = 0)
+    {
+        var log = new PlaybackLog();
+        var buffer = new byte[queue.FrameBytes];
+        var deadline = Stopwatch.StartNew();
+
+        while (true)
+        {
+            if (deadline.Elapsed > TimeSpan.FromSeconds(15))
+            {
+                var states = string.Join(
+                    "；",
+                    scheduler.Segments.Select(segment => $"{segment.Id}={segment.State}/{segment.DropReason}"));
+                throw new TimeoutException($"等待调度器空闲超时（待定 {scheduler.PendingCount} 段；{states}；欠载 {queue.Underruns}）。");
+            }
+
+            if (queue.TryReadFrame(buffer, out var frame))
+            {
+                if (frame.IsUnderrun)
+                {
+                    log.Underruns++;
+                    await Task.Delay(1);
+                    continue;
+                }
+
+                log.Order.Add(frame.SegmentId);
+                if (frame.IsSegmentFirst)
+                {
+                    scheduler.NotifySegmentPlaying(frame.SegmentId);
+                }
+
+                if (frame.IsSegmentEnd)
+                {
+                    scheduler.NotifySegmentPlayed(frame.SegmentId);
+                }
+
+                if (delayPerFrameMs > 0)
+                {
+                    await Task.Delay(delayPerFrameMs);
+                }
+
+                continue;
+            }
+
+            if (scheduler.PendingCount == 0)
+            {
+                return log;
+            }
+
+            await Task.Delay(2);
+        }
+    }
+
+    private static async Task<PlaybackFrame> WaitForFirstFrameAsync(PlaybackQueue queue)
+    {
+        var buffer = new byte[queue.FrameBytes];
+        var deadline = Stopwatch.StartNew();
+
+        while (deadline.Elapsed < TimeSpan.FromSeconds(5))
+        {
+            if (queue.TryReadFrame(buffer, out var frame) && !frame.IsUnderrun)
+            {
+                return frame;
+            }
+
+            await Task.Delay(2);
+        }
+
+        throw new TimeoutException("等待首帧超时。");
+    }
+
+    private static void UpdateMax(ref int target, int value)
+    {
+        var current = Volatile.Read(ref target);
+        while (value > current)
+        {
+            var seen = Interlocked.CompareExchange(ref target, value, current);
+            if (seen == current)
+            {
+                return;
+            }
+
+            current = seen;
+        }
+    }
+
+    private sealed class PlaybackLog
+    {
+        public List<string> Order { get; } = new();
+
+        public int Underruns { get; set; }
+    }
+
+    /// <summary>识别替身：按段音频首字节产出「S{段号}」，记录会话并发上限（D-16 要求恒为 1）。</summary>
+    private sealed class ProbeRecognizer(int finishDelayMs) : ISpeechRecognizer
+    {
+        private readonly int _finishDelayMs = finishDelayMs;
+        private int _active;
+
+        public int MaxConcurrent;
+
+        public int Sessions;
+
+        public Task<IRecognitionSession> StartSessionAsync(CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            UpdateMax(ref MaxConcurrent, Interlocked.Increment(ref _active));
+            Interlocked.Increment(ref Sessions);
+            return Task.FromResult<IRecognitionSession>(new Session(this));
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+        private void Release() => Interlocked.Decrement(ref _active);
+
+        private sealed class Session(ProbeRecognizer owner) : IRecognitionSession
+        {
+            private byte[] _audio = Array.Empty<byte>();
+            private bool _released;
+
+            public ValueTask SendAsync(ReadOnlyMemory<byte> pcm, CancellationToken cancellationToken)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                _audio = pcm.ToArray();
+                return ValueTask.CompletedTask;
+            }
+
+            public async Task<string> FinishAsync(CancellationToken cancellationToken)
+            {
+                try
+                {
+                    if (owner._finishDelayMs > 0)
+                    {
+                        await Task.Delay(owner._finishDelayMs, cancellationToken);
+                    }
+
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return _audio.Length > 0 ? $"S{_audio[0]}" : "S0";
+                }
+                finally
+                {
+                    Release();
+                }
+            }
+
+            public ValueTask DisposeAsync()
+            {
+                Release();
+                return ValueTask.CompletedTask;
+            }
+
+            private void Release()
+            {
+                if (!_released)
+                {
+                    _released = true;
+                    owner.Release();
+                }
+            }
+        }
+    }
+
+    /// <summary>翻译替身：默认把「S{n}」翻成「T{n}」，可指定某段失败，并记录并发上限。</summary>
+    private sealed class ProbeTranslator(int delayMs, Func<string, bool>? failFor) : ITranslator
+    {
+        private int _active;
+
+        public int MaxConcurrent;
+
+        public async Task<string> TranslateAsync(
+            string sourceText,
+            Language sourceLanguage,
+            Language targetLanguage,
+            CancellationToken cancellationToken)
+        {
+            UpdateMax(ref MaxConcurrent, Interlocked.Increment(ref _active));
+            try
+            {
+                if (delayMs > 0)
+                {
+                    await Task.Delay(delayMs, cancellationToken);
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+
+                if (failFor?.Invoke(sourceText) == true)
+                {
+                    throw new ProviderException("MT", "替身注入的翻译失败。");
+                }
+
+                return $"T{sourceText.TrimStart('S')}";
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _active);
+            }
+        }
+    }
+
+    /// <summary>合成替身：按译文决定帧数，可注入帧间延迟，并记录同一客户端的并发调用数。</summary>
+    private sealed class ProbeSynthesizer(Func<string, int> framesFor, int frameDelayMs) : ISpeechSynthesizer
+    {
+        private int _active;
+
+        public int MaxConcurrent;
+
+        public async IAsyncEnumerable<ReadOnlyMemory<byte>> SynthesizeAsync(
+            string text,
+            [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            UpdateMax(ref MaxConcurrent, Interlocked.Increment(ref _active));
+            try
+            {
+                var frames = framesFor(text);
+                for (var index = 0; index < frames; index++)
+                {
+                    if (frameDelayMs > 0)
+                    {
+                        await Task.Delay(frameDelayMs, cancellationToken);
+                    }
+
+                    cancellationToken.ThrowIfCancellationRequested();
+                    yield return new byte[FrameBytes];
+                }
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _active);
+            }
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+}
