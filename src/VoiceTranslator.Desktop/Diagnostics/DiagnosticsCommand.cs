@@ -21,6 +21,7 @@ internal static class DiagnosticsCommand
             "--verify-echo" => EchoCheck.RunAsync(configuration.Configuration.Audio.Echo).GetAwaiter().GetResult(),
             "--verify-circuit" => CircuitCheck.RunAsync().GetAwaiter().GetResult(),
             "--verify-playback" => PlaybackCheck.RunAsync(configuration.Configuration.Audio.Output).GetAwaiter().GetResult(),
+            "--verify-session" => SessionCheck.RunAsync(configuration.Configuration, args).GetAwaiter().GetResult(),
             "--verify-providers" => ProviderConnectivityCheck.RunAsync(configuration.Configuration).GetAwaiter().GetResult(),
             "--verify-all" => RunAll(args, configuration),
             _ => Usage(),
@@ -58,6 +59,7 @@ internal static class DiagnosticsCommand
         Console.WriteLine("  VoiceTranslator.Desktop --verify-echo           验证回声抑制接入管线与按方案计数（全替身，无声无网络）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-circuit        验证阶段熔断：连续失败暂停、暂停期丢弃与恢复（全替身，无声无网络）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-playback       验证播放队列 → WASAPI 默认输出设备（0.5 秒正弦，会出声）");
+        Console.WriteLine("  VoiceTranslator.Desktop --verify-session [秒数] [--real]  连续会话：采集→VAD→段通道→三段管线→播放（默认替身，会出声；--real 用真实密钥）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-providers        验证 ASR / 翻译 / TTS 端点可达性");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-all [秒数]       依次执行以上三项");
         Console.WriteLine();
