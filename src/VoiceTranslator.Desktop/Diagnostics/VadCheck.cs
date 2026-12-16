@@ -10,20 +10,22 @@ namespace VoiceTranslator.Desktop.Diagnostics;
 /// </summary>
 internal static class VadCheck
 {
-    public static int Run(string[] args)
+    public static int Run(string[] args, VadOptions? options = null)
     {
+        options ??= VadOptions.Default;
         var wavPath = args.Skip(1).FirstOrDefault(argument => !argument.StartsWith("--", StringComparison.Ordinal));
         if (wavPath is not null)
         {
-            return RunWav(wavPath);
+            return RunWav(wavPath, options);
         }
 
-        return RunSynthetic();
+        return RunSynthetic(options);
     }
 
-    private static int RunSynthetic()
+    private static int RunSynthetic(VadOptions options)
     {
-        Console.WriteLine("[vad] 使用合成信号验证切句（16kHz / 单声道 / 16bit，全部参数为文档默认值）");
+        Console.WriteLine("[vad] 使用合成信号验证切句（16kHz / 单声道 / 16bit），参数取自配置 audio.vad.*");
+        PrintOptions(options);
 
         var signal = Concat(
             Silence(1000),
@@ -34,15 +36,10 @@ internal static class VadCheck
             Tone(20000),
             Silence(3500));
 
-        var segmenter = new VoiceActivitySegmenter();
-        var segments = Segment(segmenter, signal, chunkMilliseconds: 100);
-        segmenter.Flush();
-        Drain(segmenter, segments);
-
-        return Report(segmenter, segments, expectedMinSegments: 3, expectShortDrop: true);
+        return SegmentAndReport(signal, options, expectedMinSegments: 3, expectShortDrop: true);
     }
 
-    private static int RunWav(string path)
+    private static int RunWav(string path, VadOptions options)
     {
         PcmAudio audio;
         try
@@ -56,12 +53,27 @@ internal static class VadCheck
         }
 
         Console.WriteLine($"[vad] 源音频：{path}（{audio.Duration.TotalSeconds:F2}s，16kHz / 单声道 / 16bit）");
-        var segmenter = new VoiceActivitySegmenter();
-        var segments = Segment(segmenter, audio.Pcm, chunkMilliseconds: 100);
+        PrintOptions(options);
+        return SegmentAndReport(audio.Pcm, options, expectedMinSegments: 1, expectShortDrop: false);
+    }
+
+    private static void PrintOptions(VadOptions options)
+    {
+        Console.WriteLine($"[vad] 参数：speechThresholdDbfs={options.SpeechThresholdDbfs}, endSilence={options.EndSilence.TotalMilliseconds:F0}ms, "
+                          + $"firstSegmentEndSilence={options.FirstSegmentEndSilence.TotalMilliseconds:F0}ms, "
+                          + $"maxSegment={options.MaxSegment.TotalMilliseconds:F0}ms, minSpeech={options.MinSpeech.TotalMilliseconds:F0}ms, "
+                          + $"preRoll={options.PreRoll.TotalMilliseconds:F0}ms, silenceGateDbfs={options.SilenceGateDbfs}, "
+                          + $"silenceGateHold={options.SilenceGateHold.TotalMilliseconds:F0}ms");
+    }
+
+    private static int SegmentAndReport(byte[] pcm, VadOptions options, int expectedMinSegments, bool expectShortDrop)
+    {
+        var segmenter = new VoiceActivitySegmenter(options);
+        var segments = Segment(segmenter, pcm, chunkMilliseconds: 100);
         segmenter.Flush();
         Drain(segmenter, segments);
 
-        return Report(segmenter, segments, expectedMinSegments: 1, expectShortDrop: false);
+        return Report(segmenter, segments, options, expectedMinSegments, expectShortDrop);
     }
 
     private static List<SpeechSegment> Segment(VoiceActivitySegmenter segmenter, byte[] pcm, int chunkMilliseconds)
@@ -86,7 +98,12 @@ internal static class VadCheck
         }
     }
 
-    private static int Report(VoiceActivitySegmenter segmenter, List<SpeechSegment> segments, int expectedMinSegments, bool expectShortDrop)
+    private static int Report(
+        VoiceActivitySegmenter segmenter,
+        List<SpeechSegment> segments,
+        VadOptions options,
+        int expectedMinSegments,
+        bool expectShortDrop)
     {
         Console.WriteLine($"[vad] 切出 {segments.Count} 段：");
         Console.WriteLine("[vad]   序号  起点     终点     段音频   语音时长（PcmEnd-PcmStart）  强制切分");
@@ -123,9 +140,11 @@ internal static class VadCheck
             fail++;
         }
 
-        if (segments.Any(segment => segment.Audio.Length > (15 + 0.3 + 0.2) * PcmFormat.Speech16kMono.BytesPerSecond))
+        var maxSegmentBytes = (options.MaxSegment + options.TailSilence + options.PreRoll).TotalSeconds
+            * PcmFormat.Speech16kMono.BytesPerSecond;
+        if (segments.Any(segment => segment.Audio.Length > maxSegmentBytes))
         {
-            Console.WriteLine("[vad] 失败项：存在超过最长段（15s）+ 段尾静音 + 预卷 的段");
+            Console.WriteLine($"[vad] 失败项：存在超过最长段（{options.MaxSegment.TotalSeconds:F1}s）+ 段尾静音 + 预卷 的段");
             fail++;
         }
 

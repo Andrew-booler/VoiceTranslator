@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using VoiceTranslator.Core.Audio;
+using VoiceTranslator.Core.Configuration;
 using VoiceTranslator.Core.Pipeline;
 using VoiceTranslator.Core.Providers;
 using VoiceTranslator.Desktop.Audio;
@@ -18,14 +19,16 @@ internal static class PlaybackCheck
 {
     private const int ToneFrames = 25; // 25 × 20ms = 0.5s
 
-    public static async Task<int> RunAsync()
+    public static async Task<int> RunAsync(AudioOutputConfiguration? outputConfiguration = null)
     {
+        var output = outputConfiguration ?? new AudioOutputConfiguration();
         Console.WriteLine("[playback] 真实设备播放：PlaybackQueue → PlaybackPump → 默认输出设备（0.5s 440Hz 正弦）");
+        Console.WriteLine($"[playback] 待播上限（audio.output.*）：{output.BacklogMaxAudioMs}ms / {output.BacklogMaxSegments} 段");
 
         using var player = new WasapiPcmPlayer();
         Console.WriteLine($"[playback] 输出设备：{player.DeviceName}（{player.MixFormat.SampleRate}Hz/{player.MixFormat.Channels}ch/{player.MixFormat.BitsPerSample}bit）");
 
-        var queue = new PlaybackQueue();
+        var queue = output.CreatePlaybackQueue();
         await using var scheduler = new SegmentScheduler(
             new PassthroughRecognizer(),
             new PassthroughTranslator(),

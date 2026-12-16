@@ -24,7 +24,20 @@ internal static class ConfigCheck
         PrintProvider("providers.tts", configuration.Providers.Tts.Type, configuration.Providers.Tts.ApiKeySource,
             $"voice={(string.IsNullOrWhiteSpace(configuration.Providers.Tts.Voice) ? "供应商默认" : configuration.Providers.Tts.Voice)}, speed={configuration.Providers.Tts.Speed}");
 
-        Console.WriteLine($"[config] audio.output.device：{(string.IsNullOrWhiteSpace(configuration.Audio.Output.Device) ? "系统默认" : configuration.Audio.Output.Device)}");
+        var audio = configuration.Audio;
+        Console.WriteLine($"[config] audio.input：source={audio.Input.Source}, "
+                          + $"device={(string.IsNullOrWhiteSpace(audio.Input.Device) ? "系统默认" : audio.Input.Device)}");
+        Console.WriteLine($"[config] audio.capture.bufferSeconds={audio.Capture.BufferSeconds}");
+        Console.WriteLine($"[config] audio.vad：speechThresholdDbfs={audio.Vad.SpeechThresholdDbfs}, endSilenceMs={audio.Vad.EndSilenceMs}, "
+                          + $"firstSegmentEndSilenceMs={audio.Vad.FirstSegmentEndSilenceMs}, maxSegmentMs={audio.Vad.MaxSegmentMs}, "
+                          + $"minSpeechMs={audio.Vad.MinSpeechMs}, preRollMs={audio.Vad.PreRollMs}, "
+                          + $"silenceGateDbfs={audio.Vad.SilenceGateDbfs}, silenceGateHoldMs={audio.Vad.SilenceGateHoldMs}");
+        Console.WriteLine($"[config] audio.output：device={(string.IsNullOrWhiteSpace(audio.Output.Device) ? "系统默认" : audio.Output.Device)}, "
+                          + $"volume={audio.Output.Volume}, mute={audio.Output.Mute}, "
+                          + $"backlogMaxAudioMs={audio.Output.BacklogMaxAudioMs}, backlogMaxSegments={audio.Output.BacklogMaxSegments}");
+        Console.WriteLine($"[config] audio.echo：enabled={audio.Echo.Enabled}, windowLeadGuardMs={audio.Echo.WindowLeadGuardMs}, "
+                          + $"windowTailGuardMs={audio.Echo.WindowTailGuardMs}, textSimilarityThreshold={audio.Echo.TextSimilarityThreshold}, "
+                          + $"textLookbackMs={audio.Echo.TextLookbackMs}");
 
         if (result.Warnings.Count == 0)
         {

@@ -105,16 +105,117 @@ public sealed record ProvidersConfiguration
     public TtsConfiguration Tts { get; init; } = new();
 }
 
-/// <summary>译文输出音频配置，键名前缀 audio.output。</summary>
+/// <summary>采集输入配置，键名前缀 audio.input（docs/音频链路设计.md §8）。</summary>
+public sealed record AudioInputConfiguration
+{
+    public const string DefaultSource = "system";
+
+    public const string DefaultDevice = "";
+
+    /// <summary>system（系统混音）/ microphone（麦克风）；M4 起增加 app。</summary>
+    public string Source { get; init; } = DefaultSource;
+
+    /// <summary>设备友好名；空串表示跟随系统默认设备。</summary>
+    public string Device { get; init; } = DefaultDevice;
+}
+
+/// <summary>采集缓冲配置，键名前缀 audio.capture（docs/音频链路设计.md §3）。</summary>
+public sealed record AudioCaptureConfiguration
+{
+    public const int DefaultBufferSeconds = 30;
+
+    /// <summary>采集环形缓冲时长，范围 5～120 秒。</summary>
+    public int BufferSeconds { get; init; } = DefaultBufferSeconds;
+}
+
+/// <summary>VAD 切句与静音门限配置，键名前缀 audio.vad（docs/音频链路设计.md §4、§8）。</summary>
+public sealed record AudioVadConfiguration
+{
+    public const double DefaultSpeechThresholdDbfs = -45;
+    public const int DefaultEndSilenceMs = 500;
+    public const int DefaultFirstSegmentEndSilenceMs = 300;
+    public const int DefaultMaxSegmentMs = 15000;
+    public const int DefaultMinSpeechMs = 300;
+    public const int DefaultPreRollMs = 200;
+    public const double DefaultSilenceGateDbfs = -50;
+    public const int DefaultSilenceGateHoldMs = 3000;
+
+    public double SpeechThresholdDbfs { get; init; } = DefaultSpeechThresholdDbfs;
+
+    public int EndSilenceMs { get; init; } = DefaultEndSilenceMs;
+
+    public int FirstSegmentEndSilenceMs { get; init; } = DefaultFirstSegmentEndSilenceMs;
+
+    public int MaxSegmentMs { get; init; } = DefaultMaxSegmentMs;
+
+    public int MinSpeechMs { get; init; } = DefaultMinSpeechMs;
+
+    public int PreRollMs { get; init; } = DefaultPreRollMs;
+
+    public double SilenceGateDbfs { get; init; } = DefaultSilenceGateDbfs;
+
+    public int SilenceGateHoldMs { get; init; } = DefaultSilenceGateHoldMs;
+}
+
+/// <summary>译文输出音频配置，键名前缀 audio.output（docs/音频链路设计.md §5、§8）。</summary>
 public sealed record AudioOutputConfiguration
 {
+    public const string DefaultDevice = "";
+
+    public const double DefaultVolume = 1.0;
+    public const bool DefaultMute = false;
+    public const int DefaultBacklogMaxAudioMs = 5000;
+    public const int DefaultBacklogMaxSegments = 3;
+
     /// <summary>播放设备 ID 或名称；空串表示系统默认设备（FR-403）。</summary>
-    public string Device { get; init; } = string.Empty;
+    public string Device { get; init; } = DefaultDevice;
+
+    /// <summary>播放音量，范围 0～1，立即生效（FR-403）。</summary>
+    public double Volume { get; init; } = DefaultVolume;
+
+    /// <summary>静音开关，立即生效（FR-403）：静音时仍照常消费队列，只写静音。</summary>
+    public bool Mute { get; init; } = DefaultMute;
+
+    /// <summary>待播累计音频上限（毫秒），下次会话生效（FR-404）。</summary>
+    public int BacklogMaxAudioMs { get; init; } = DefaultBacklogMaxAudioMs;
+
+    /// <summary>待播段数上限，下次会话生效（FR-404）。</summary>
+    public int BacklogMaxSegments { get; init; } = DefaultBacklogMaxSegments;
+}
+
+/// <summary>回声抑制配置，键名前缀 audio.echo（docs/音频链路设计.md §6、§8）。</summary>
+public sealed record AudioEchoConfiguration
+{
+    public const bool DefaultEnabled = true;
+    public const int DefaultWindowLeadGuardMs = 100;
+    public const int DefaultWindowTailGuardMs = 500;
+    public const double DefaultTextSimilarityThreshold = 0.8;
+    public const int DefaultTextLookbackMs = 15000;
+
+    /// <summary>是否启用回声抑制，立即生效（FR-107）。</summary>
+    public bool Enabled { get; init; } = DefaultEnabled;
+
+    public int WindowLeadGuardMs { get; init; } = DefaultWindowLeadGuardMs;
+
+    public int WindowTailGuardMs { get; init; } = DefaultWindowTailGuardMs;
+
+    public double TextSimilarityThreshold { get; init; } = DefaultTextSimilarityThreshold;
+
+    /// <summary>已播文本参与比对的回溯时长（毫秒）。</summary>
+    public int TextLookbackMs { get; init; } = DefaultTextLookbackMs;
 }
 
 public sealed record AudioConfiguration
 {
+    public AudioInputConfiguration Input { get; init; } = new();
+
+    public AudioCaptureConfiguration Capture { get; init; } = new();
+
+    public AudioVadConfiguration Vad { get; init; } = new();
+
     public AudioOutputConfiguration Output { get; init; } = new();
+
+    public AudioEchoConfiguration Echo { get; init; } = new();
 }
 
 /// <summary>应用配置快照。只承载已确认的配置键（模型与供应商 §5.1），不含任何真实密钥。</summary>

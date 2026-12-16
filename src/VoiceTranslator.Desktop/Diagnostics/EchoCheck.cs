@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using VoiceTranslator.Core.Audio;
+using VoiceTranslator.Core.Configuration;
 using VoiceTranslator.Core.Pipeline;
 using VoiceTranslator.Core.Providers;
 
@@ -10,6 +11,7 @@ namespace VoiceTranslator.Desktop.Diagnostics;
 /// 回声抑制接入管线取证（M2-5）：全替身，无声、无网络、不需要密钥（NFR-09）。
 /// 验证 docs/翻译流水线设计.md §1.5 的判定位置（识别完成之后、投递翻译之前）、
 /// 两策略命中与按方案计数，以及 docs/音频链路设计.md §6 的「播放区间按实际出队时刻登记」。
+/// 策略参数取自配置 audio.echo.*（§8），关闭时本项跳过。
 /// </summary>
 internal static class EchoCheck
 {
@@ -25,16 +27,23 @@ internal static class EchoCheck
     private const string NormalText = "completely different words here"; // 既不在窗口也不相似
     private const string TranslatedText = "The weather is nice today";
 
-    public static async Task<int> RunAsync()
+    public static async Task<int> RunAsync(AudioEchoConfiguration? echoConfiguration = null)
     {
+        var echo = echoConfiguration ?? new AudioEchoConfiguration();
         Console.WriteLine("[echo] 回声抑制管线取证：ASR → 回声判定 → 翻译 → TTS → 播放队列（全替身，无声、无网络）");
+        Console.WriteLine($"[echo] 参数（audio.echo.*）：leadGuard={echo.WindowLeadGuardMs}ms, tailGuard={echo.WindowTailGuardMs}ms, "
+                          + $"textSimilarityThreshold={echo.TextSimilarityThreshold}, textLookback={echo.TextLookbackMs}ms");
+
+        var chain = echo.CreateEchoSuppressor();
+        if (chain is null)
+        {
+            Console.WriteLine("[echo] audio.echo.enabled=false：回声抑制已按配置关闭，本项跳过（段不会被抑制）。");
+            return 0;
+        }
 
         var queue = new PlaybackQueue(maxPendingAudioMs: 60_000, maxPendingSegments: 16);
-        var chain = new EchoSuppressorChain(new IEchoSuppressor[]
-        {
-            new PlaybackWindowEchoSuppressor(),
-            new TextSimilarityEchoSuppressor(),
-        });
+        var tailGuard = TimeSpan.FromMilliseconds(echo.WindowTailGuardMs);
+        var lookback = TimeSpan.FromMilliseconds(echo.TextLookbackMs);
 
         await using var scheduler = new SegmentScheduler(
             new CannedRecognizer(),
@@ -66,13 +75,15 @@ internal static class EchoCheck
         scheduler.Submit(windowEcho, Audio(2));
         await WaitForOutcomeAsync(windowEcho, scheduler, queue);
 
-        // 段 3：采集结束时刻在尾保护带之后（+1s）、仍在 15s 回溯内，文本与已播译文一致 → 策略 ② 命中。
-        var textEcho = NewSegment(3, playEnd.Value + TimeSpan.FromSeconds(1));
+        // 段 3：采集结束时刻在尾保护带之后、仍在文本回溯内，文本与已播译文一致 → 策略 ② 命中。
+        var textEchoAt = playEnd.Value + tailGuard + TimeSpan.FromMilliseconds(300);
+        var textEcho = NewSegment(3, textEchoAt);
         scheduler.Submit(textEcho, Audio(3));
         await WaitForOutcomeAsync(textEcho, scheduler, queue);
 
-        // 段 4：既在 15s 回溯之外，也不与已播内容相似 → 正常翻译、合成并播完。
-        var normal = NewSegment(4, playEnd.Value + TimeSpan.FromSeconds(20));
+        // 段 4：既在文本回溯之外，也不与已播内容相似 → 正常翻译、合成并播完。
+        var normalAt = playEnd.Value + lookback + TimeSpan.FromSeconds(5);
+        var normal = NewSegment(4, normalAt);
         scheduler.Submit(normal, Audio(4));
         await PlayAsync(scheduler, queue);
 
@@ -94,6 +105,12 @@ internal static class EchoCheck
                           + $"段 4 采集结束 {normal.PcmEnd.TotalMilliseconds:F0}ms（同一会话单调时钟）");
 
         var problems = new List<string>();
+        if (tailGuard + TimeSpan.FromMilliseconds(300) >= lookback)
+        {
+            problems.Add(
+                $"当前配置下策略②无法取证：尾保护带 {tailGuard.TotalMilliseconds:F0}ms + 300ms 不小于 textLookbackMs {lookback.TotalMilliseconds:F0}ms");
+        }
+
         if (played.State != SegmentState.Completed)
         {
             problems.Add($"段 1 未播完（{played.State}/{played.DropReason}）");

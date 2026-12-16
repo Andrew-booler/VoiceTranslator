@@ -1,3 +1,4 @@
+using VoiceTranslator.Core.Audio;
 using VoiceTranslator.Core.Configuration;
 
 namespace VoiceTranslator.Core.Tests;
@@ -145,6 +146,141 @@ public sealed class ConfigurationLoaderTests : IDisposable
             "appsettings.Local.json");
 
         Assert.Equal(expected, ConfigurationLoadOptions.DefaultUserConfigurationPath());
+    }
+
+    [Fact]
+    public void Audio_Defaults_Match_Design_Table()
+    {
+        var audio = Load().Configuration.Audio;
+
+        Assert.Equal(AudioInputConfiguration.DefaultSource, audio.Input.Source);
+        Assert.Equal(string.Empty, audio.Input.Device);
+        Assert.Equal(30, audio.Capture.BufferSeconds);
+        Assert.Equal(-45, audio.Vad.SpeechThresholdDbfs);
+        Assert.Equal(500, audio.Vad.EndSilenceMs);
+        Assert.Equal(300, audio.Vad.FirstSegmentEndSilenceMs);
+        Assert.Equal(15000, audio.Vad.MaxSegmentMs);
+        Assert.Equal(300, audio.Vad.MinSpeechMs);
+        Assert.Equal(200, audio.Vad.PreRollMs);
+        Assert.Equal(-50, audio.Vad.SilenceGateDbfs);
+        Assert.Equal(3000, audio.Vad.SilenceGateHoldMs);
+        Assert.Equal(1.0, audio.Output.Volume);
+        Assert.False(audio.Output.Mute);
+        Assert.Equal(5000, audio.Output.BacklogMaxAudioMs);
+        Assert.Equal(3, audio.Output.BacklogMaxSegments);
+        Assert.True(audio.Echo.Enabled);
+        Assert.Equal(100, audio.Echo.WindowLeadGuardMs);
+        Assert.Equal(500, audio.Echo.WindowTailGuardMs);
+        Assert.Equal(0.8, audio.Echo.TextSimilarityThreshold);
+        Assert.Equal(15000, audio.Echo.TextLookbackMs);
+    }
+
+    [Fact]
+    public void Audio_Keys_Are_Read_From_Base_File()
+    {
+        WriteFile(BasePath, """
+            {
+              "audio": {
+                "input": { "source": "microphone", "device": "USB Mic" },
+                "capture": { "bufferSeconds": 45 },
+                "vad": {
+                  "speechThresholdDbfs": -38.5,
+                  "endSilenceMs": 800,
+                  "firstSegmentEndSilenceMs": 250,
+                  "maxSegmentMs": 12000,
+                  "minSpeechMs": 400,
+                  "preRollMs": 150,
+                  "silenceGateDbfs": -55,
+                  "silenceGateHoldMs": 2000
+                },
+                "output": {
+                  "device": "Speakers",
+                  "volume": 0.6,
+                  "mute": true,
+                  "backlogMaxAudioMs": 8000,
+                  "backlogMaxSegments": 5
+                },
+                "echo": {
+                  "enabled": false,
+                  "windowLeadGuardMs": 50,
+                  "windowTailGuardMs": 700,
+                  "textSimilarityThreshold": 0.9,
+                  "textLookbackMs": 20000
+                }
+              }
+            }
+            """);
+
+        var audio = Load().Configuration.Audio;
+
+        Assert.Equal("microphone", audio.Input.Source);
+        Assert.Equal("USB Mic", audio.Input.Device);
+        Assert.Equal(45, audio.Capture.BufferSeconds);
+        Assert.Equal(-38.5, audio.Vad.SpeechThresholdDbfs);
+        Assert.Equal(800, audio.Vad.EndSilenceMs);
+        Assert.Equal(250, audio.Vad.FirstSegmentEndSilenceMs);
+        Assert.Equal(12000, audio.Vad.MaxSegmentMs);
+        Assert.Equal(400, audio.Vad.MinSpeechMs);
+        Assert.Equal(150, audio.Vad.PreRollMs);
+        Assert.Equal(-55, audio.Vad.SilenceGateDbfs);
+        Assert.Equal(2000, audio.Vad.SilenceGateHoldMs);
+        Assert.Equal("Speakers", audio.Output.Device);
+        Assert.Equal(0.6, audio.Output.Volume);
+        Assert.True(audio.Output.Mute);
+        Assert.Equal(8000, audio.Output.BacklogMaxAudioMs);
+        Assert.Equal(5, audio.Output.BacklogMaxSegments);
+        Assert.False(audio.Echo.Enabled);
+        Assert.Equal(50, audio.Echo.WindowLeadGuardMs);
+        Assert.Equal(700, audio.Echo.WindowTailGuardMs);
+        Assert.Equal(0.9, audio.Echo.TextSimilarityThreshold);
+        Assert.Equal(20000, audio.Echo.TextLookbackMs);
+    }
+
+    [Fact]
+    public void Out_Of_Range_Audio_Values_Fall_Back_With_Warnings()
+    {
+        WriteFile(BasePath, """
+            {
+              "audio": {
+                "input": { "source": "app" },
+                "capture": { "bufferSeconds": 1 },
+                "vad": { "endSilenceMs": 100, "silenceGateDbfs": -10 },
+                "output": { "volume": 1.5, "backlogMaxSegments": 0 },
+                "echo": { "textSimilarityThreshold": 0.2, "textLookbackMs": 100 }
+              }
+            }
+            """);
+
+        var result = Load();
+        var audio = result.Configuration.Audio;
+
+        Assert.Equal(AudioInputConfiguration.DefaultSource, audio.Input.Source);
+        Assert.Equal(30, audio.Capture.BufferSeconds);
+        Assert.Equal(500, audio.Vad.EndSilenceMs);
+        Assert.Equal(-50, audio.Vad.SilenceGateDbfs);
+        Assert.Equal(1.0, audio.Output.Volume);
+        Assert.Equal(3, audio.Output.BacklogMaxSegments);
+        Assert.Equal(0.8, audio.Echo.TextSimilarityThreshold);
+        Assert.Equal(15000, audio.Echo.TextLookbackMs);
+
+        foreach (var key in new[]
+                 {
+                     "audio.input.source", "audio.capture.bufferSeconds", "audio.vad.endSilenceMs",
+                     "audio.vad.silenceGateDbfs", "audio.output.volume", "audio.output.backlogMaxSegments",
+                     "audio.echo.textSimilarityThreshold", "audio.echo.textLookbackMs",
+                 })
+        {
+            Assert.Contains(result.Warnings, warning => warning.Contains(key, StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
+    public void Audio_Vad_Defaults_Validate_Against_Segmenter()
+    {
+        var options = Load().Configuration.Audio.Vad.ToVadOptions();
+
+        // 映射结果必须能被切句器接受（VoiceActivitySegmenter 的构造校验即 §8 的取值范围）。
+        Assert.NotNull(new VoiceActivitySegmenter(options));
     }
 
     private ConfigurationLoadResult Load() => ConfigurationLoader.Load(new ConfigurationLoadOptions

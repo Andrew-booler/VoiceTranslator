@@ -117,6 +117,27 @@ public static class ConfigurationLoader
         builder.TtsSpeed = ReadDouble(root, "providers", "tts", "speed") ?? builder.TtsSpeed;
         builder.OutputDevice = ReadString(root, "audio", "output", "device") ?? builder.OutputDevice;
 
+        builder.InputSource = ReadString(root, "audio", "input", "source") ?? builder.InputSource;
+        builder.InputDevice = ReadString(root, "audio", "input", "device") ?? builder.InputDevice;
+        builder.CaptureBufferSeconds = ReadInt32(root, "audio", "capture", "bufferSeconds") ?? builder.CaptureBufferSeconds;
+        builder.VadSpeechThresholdDbfs = ReadDouble(root, "audio", "vad", "speechThresholdDbfs") ?? builder.VadSpeechThresholdDbfs;
+        builder.VadEndSilenceMs = ReadInt32(root, "audio", "vad", "endSilenceMs") ?? builder.VadEndSilenceMs;
+        builder.VadFirstSegmentEndSilenceMs = ReadInt32(root, "audio", "vad", "firstSegmentEndSilenceMs") ?? builder.VadFirstSegmentEndSilenceMs;
+        builder.VadMaxSegmentMs = ReadInt32(root, "audio", "vad", "maxSegmentMs") ?? builder.VadMaxSegmentMs;
+        builder.VadMinSpeechMs = ReadInt32(root, "audio", "vad", "minSpeechMs") ?? builder.VadMinSpeechMs;
+        builder.VadPreRollMs = ReadInt32(root, "audio", "vad", "preRollMs") ?? builder.VadPreRollMs;
+        builder.VadSilenceGateDbfs = ReadDouble(root, "audio", "vad", "silenceGateDbfs") ?? builder.VadSilenceGateDbfs;
+        builder.VadSilenceGateHoldMs = ReadInt32(root, "audio", "vad", "silenceGateHoldMs") ?? builder.VadSilenceGateHoldMs;
+        builder.OutputVolume = ReadDouble(root, "audio", "output", "volume") ?? builder.OutputVolume;
+        builder.OutputMute = ReadBoolean(root, "audio", "output", "mute") ?? builder.OutputMute;
+        builder.OutputBacklogMaxAudioMs = ReadInt32(root, "audio", "output", "backlogMaxAudioMs") ?? builder.OutputBacklogMaxAudioMs;
+        builder.OutputBacklogMaxSegments = ReadInt32(root, "audio", "output", "backlogMaxSegments") ?? builder.OutputBacklogMaxSegments;
+        builder.EchoEnabled = ReadBoolean(root, "audio", "echo", "enabled") ?? builder.EchoEnabled;
+        builder.EchoWindowLeadGuardMs = ReadInt32(root, "audio", "echo", "windowLeadGuardMs") ?? builder.EchoWindowLeadGuardMs;
+        builder.EchoWindowTailGuardMs = ReadInt32(root, "audio", "echo", "windowTailGuardMs") ?? builder.EchoWindowTailGuardMs;
+        builder.EchoTextSimilarityThreshold = ReadDouble(root, "audio", "echo", "textSimilarityThreshold") ?? builder.EchoTextSimilarityThreshold;
+        builder.EchoTextLookbackMs = ReadInt32(root, "audio", "echo", "textLookbackMs") ?? builder.EchoTextLookbackMs;
+
         ApplyApiKey(ReadString(root, "providers", "asr", "apiKey"), layer, ref builder.AsrApiKey, ref builder.AsrApiKeySource);
         ApplyApiKey(ReadString(root, "providers", "mt", "apiKey"), layer, ref builder.MtApiKey, ref builder.MtApiKeySource);
         ApplyApiKey(ReadString(root, "providers", "tts", "apiKey"), layer, ref builder.TtsApiKey, ref builder.TtsApiKeySource);
@@ -172,6 +193,21 @@ public static class ConfigurationLoader
         return element.TryGetDouble(out var value) ? value : null;
     }
 
+    private static bool? ReadBoolean(JsonElement root, params string[] path)
+    {
+        if (Navigate(root, path) is not { } element)
+        {
+            return null;
+        }
+
+        return element.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            _ => null,
+        };
+    }
+
     private static JsonElement? Navigate(JsonElement root, params string[] path)
     {
         var current = root;
@@ -211,6 +247,27 @@ public static class ConfigurationLoader
 
         public string OutputDevice = string.Empty;
 
+        public string InputSource = AudioInputConfiguration.DefaultSource;
+        public string InputDevice = AudioInputConfiguration.DefaultDevice;
+        public int CaptureBufferSeconds = AudioCaptureConfiguration.DefaultBufferSeconds;
+        public double VadSpeechThresholdDbfs = AudioVadConfiguration.DefaultSpeechThresholdDbfs;
+        public int VadEndSilenceMs = AudioVadConfiguration.DefaultEndSilenceMs;
+        public int VadFirstSegmentEndSilenceMs = AudioVadConfiguration.DefaultFirstSegmentEndSilenceMs;
+        public int VadMaxSegmentMs = AudioVadConfiguration.DefaultMaxSegmentMs;
+        public int VadMinSpeechMs = AudioVadConfiguration.DefaultMinSpeechMs;
+        public int VadPreRollMs = AudioVadConfiguration.DefaultPreRollMs;
+        public double VadSilenceGateDbfs = AudioVadConfiguration.DefaultSilenceGateDbfs;
+        public int VadSilenceGateHoldMs = AudioVadConfiguration.DefaultSilenceGateHoldMs;
+        public double OutputVolume = AudioOutputConfiguration.DefaultVolume;
+        public bool OutputMute = AudioOutputConfiguration.DefaultMute;
+        public int OutputBacklogMaxAudioMs = AudioOutputConfiguration.DefaultBacklogMaxAudioMs;
+        public int OutputBacklogMaxSegments = AudioOutputConfiguration.DefaultBacklogMaxSegments;
+        public bool EchoEnabled = AudioEchoConfiguration.DefaultEnabled;
+        public int EchoWindowLeadGuardMs = AudioEchoConfiguration.DefaultWindowLeadGuardMs;
+        public int EchoWindowTailGuardMs = AudioEchoConfiguration.DefaultWindowTailGuardMs;
+        public double EchoTextSimilarityThreshold = AudioEchoConfiguration.DefaultTextSimilarityThreshold;
+        public int EchoTextLookbackMs = AudioEchoConfiguration.DefaultTextLookbackMs;
+
         public AppConfiguration Build(List<string> warnings)
         {
             var speed = TtsSpeed;
@@ -236,6 +293,50 @@ public static class ConfigurationLoader
             AddMissingKeyWarning(warnings, "providers.asr.apiKey", AsrApiKeyVariable, AsrApiKeySource);
             AddMissingKeyWarning(warnings, "providers.mt.apiKey", MtApiKeyVariable, MtApiKeySource);
             AddMissingKeyWarning(warnings, "providers.tts.apiKey", TtsApiKeyVariable, TtsApiKeySource);
+
+            var inputSource = ValidateInputSource(warnings);
+            var captureBufferSeconds = InRange(
+                warnings, "audio.capture.bufferSeconds", CaptureBufferSeconds, 5, 120, AudioCaptureConfiguration.DefaultBufferSeconds);
+
+            var vad = new AudioVadConfiguration
+            {
+                SpeechThresholdDbfs = InRange(
+                    warnings, "audio.vad.speechThresholdDbfs", VadSpeechThresholdDbfs, -60, -20, AudioVadConfiguration.DefaultSpeechThresholdDbfs),
+                EndSilenceMs = InRange(warnings, "audio.vad.endSilenceMs", VadEndSilenceMs, 200, 1500, AudioVadConfiguration.DefaultEndSilenceMs),
+                FirstSegmentEndSilenceMs = InRange(
+                    warnings, "audio.vad.firstSegmentEndSilenceMs", VadFirstSegmentEndSilenceMs, 100, 500, AudioVadConfiguration.DefaultFirstSegmentEndSilenceMs),
+                MaxSegmentMs = InRange(warnings, "audio.vad.maxSegmentMs", VadMaxSegmentMs, 3000, 30000, AudioVadConfiguration.DefaultMaxSegmentMs),
+                MinSpeechMs = InRange(warnings, "audio.vad.minSpeechMs", VadMinSpeechMs, 100, 1000, AudioVadConfiguration.DefaultMinSpeechMs),
+                PreRollMs = InRange(warnings, "audio.vad.preRollMs", VadPreRollMs, 0, 500, AudioVadConfiguration.DefaultPreRollMs),
+                SilenceGateDbfs = InRange(
+                    warnings, "audio.vad.silenceGateDbfs", VadSilenceGateDbfs, -60, -20, AudioVadConfiguration.DefaultSilenceGateDbfs),
+                SilenceGateHoldMs = InRange(
+                    warnings, "audio.vad.silenceGateHoldMs", VadSilenceGateHoldMs, 1000, 30000, AudioVadConfiguration.DefaultSilenceGateHoldMs),
+            };
+
+            var output = new AudioOutputConfiguration
+            {
+                Device = OutputDevice,
+                Volume = InRange(warnings, "audio.output.volume", OutputVolume, 0, 1, AudioOutputConfiguration.DefaultVolume),
+                Mute = OutputMute,
+                BacklogMaxAudioMs = InRange(
+                    warnings, "audio.output.backlogMaxAudioMs", OutputBacklogMaxAudioMs, 1000, 15000, AudioOutputConfiguration.DefaultBacklogMaxAudioMs),
+                BacklogMaxSegments = InRange(
+                    warnings, "audio.output.backlogMaxSegments", OutputBacklogMaxSegments, 1, 10, AudioOutputConfiguration.DefaultBacklogMaxSegments),
+            };
+
+            var echo = new AudioEchoConfiguration
+            {
+                Enabled = EchoEnabled,
+                WindowLeadGuardMs = InRange(
+                    warnings, "audio.echo.windowLeadGuardMs", EchoWindowLeadGuardMs, 0, 1000, AudioEchoConfiguration.DefaultWindowLeadGuardMs),
+                WindowTailGuardMs = InRange(
+                    warnings, "audio.echo.windowTailGuardMs", EchoWindowTailGuardMs, 0, 2000, AudioEchoConfiguration.DefaultWindowTailGuardMs),
+                TextSimilarityThreshold = InRange(
+                    warnings, "audio.echo.textSimilarityThreshold", EchoTextSimilarityThreshold, 0.5, 1.0, AudioEchoConfiguration.DefaultTextSimilarityThreshold),
+                TextLookbackMs = InRange(
+                    warnings, "audio.echo.textLookbackMs", EchoTextLookbackMs, 1000, 60000, AudioEchoConfiguration.DefaultTextLookbackMs),
+            };
 
             return new AppConfiguration
             {
@@ -267,9 +368,48 @@ public static class ConfigurationLoader
                 },
                 Audio = new AudioConfiguration
                 {
-                    Output = new AudioOutputConfiguration { Device = OutputDevice },
+                    Input = new AudioInputConfiguration { Source = inputSource, Device = InputDevice },
+                    Capture = new AudioCaptureConfiguration { BufferSeconds = captureBufferSeconds },
+                    Vad = vad,
+                    Output = output,
+                    Echo = echo,
                 },
             };
+        }
+
+        /// <summary>采集音源只接受 system / microphone；app 属 M4，未实现前按未知值回退。</summary>
+        private string ValidateInputSource(List<string> warnings)
+        {
+            if (string.Equals(InputSource, "system", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(InputSource, "microphone", StringComparison.OrdinalIgnoreCase))
+            {
+                return InputSource.ToLowerInvariant();
+            }
+
+            warnings.Add($"audio.input.source 取值为 {InputSource}，只支持 system / microphone，已回退默认 {AudioInputConfiguration.DefaultSource}。");
+            return AudioInputConfiguration.DefaultSource;
+        }
+
+        private static int InRange(List<string> warnings, string key, int value, int min, int max, int fallback)
+        {
+            if (value >= min && value <= max)
+            {
+                return value;
+            }
+
+            warnings.Add($"{key} 取值为 {value}，超出 {min}～{max}，已回退默认 {fallback}。");
+            return fallback;
+        }
+
+        private static double InRange(List<string> warnings, string key, double value, double min, double max, double fallback)
+        {
+            if (!double.IsNaN(value) && value >= min && value <= max)
+            {
+                return value;
+            }
+
+            warnings.Add($"{key} 取值为 {value}，超出 {min}～{max}，已回退默认 {fallback}。");
+            return fallback;
         }
 
         private static void AddMissingKeyWarning(List<string> warnings, string key, string variable, ApiKeySource source)
