@@ -65,6 +65,9 @@ public sealed class AliyunSpeechRecognizer : ISpeechRecognizer
 
     public ValueTask DisposeAsync() => _connection.DisposeAsync();
 
+    /// <summary>成功建连次数：段间复用成立时，多段识别后仍为 1（D-16 / Q-11）。</summary>
+    public int ConnectionCount => _connection.ConnectCount;
+
     private void ReleaseSession() => _sessionActive = false;
 
     private sealed class RecognitionSession : IRecognitionSession

@@ -129,4 +129,7 @@ public sealed class AliyunSpeechSynthesizer : ISpeechSynthesizer
     }
 
     public ValueTask DisposeAsync() => _connection.DisposeAsync();
+
+    /// <summary>成功建连次数：段间复用成立时，多段合成后仍为 1。</summary>
+    public int ConnectionCount => _connection.ConnectCount;
 }

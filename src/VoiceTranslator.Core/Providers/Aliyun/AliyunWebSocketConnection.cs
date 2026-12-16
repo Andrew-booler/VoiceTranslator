@@ -18,6 +18,9 @@ internal sealed class AliyunWebSocketConnection : IAsyncDisposable
         _apiKey = apiKey;
     }
 
+    /// <summary>成功建连次数，用于验证「段间复用同一连接」（D-16 / Q-11）。</summary>
+    public int ConnectCount { get; private set; }
+
     /// <summary>连接已建立且处于 Open 状态时直接复用，否则重新建连。</summary>
     public async Task ConnectIfNeededAsync(CancellationToken cancellationToken)
     {
@@ -32,6 +35,7 @@ internal sealed class AliyunWebSocketConnection : IAsyncDisposable
         socket.Options.SetRequestHeader("Authorization", $"Bearer {_apiKey}");
         await socket.ConnectAsync(_endpoint, cancellationToken);
         _socket = socket;
+        ConnectCount++;
     }
 
     private ClientWebSocket Socket =>

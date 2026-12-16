@@ -46,6 +46,9 @@ public sealed class Segment
     /// <summary>以 Dropped 结束时的原因；Completed 的段为 null。</summary>
     public SegmentDropReason? DropReason { get; private set; }
 
+    /// <summary>丢弃时的补充说明（阶段、错误摘要，不含密钥），供日志与会话记录使用（NFR-11）。</summary>
+    public string? DropDetail { get; private set; }
+
     public TimeSpan? RecognitionStartedAt { get; private set; }
 
     public TimeSpan? RecognitionCompletedAt { get; private set; }
@@ -123,7 +126,7 @@ public sealed class Segment
     }
 
     /// <summary>丢弃该段：任何非终态都可以丢弃，结束原因必填（FR-205、FR-404）。</summary>
-    public void Drop(SegmentDropReason reason, TimeSpan at)
+    public void Drop(SegmentDropReason reason, TimeSpan at, string? detail = null)
     {
         if (IsTerminal(State))
         {
@@ -132,6 +135,7 @@ public sealed class Segment
 
         State = SegmentState.Dropped;
         DropReason = reason;
+        DropDetail = detail;
         EndedAt = at;
     }
 

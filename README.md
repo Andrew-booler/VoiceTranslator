@@ -34,9 +34,9 @@
 | 音频采集 / 播放 | NAudio 3.x（WASAPI Loopback / Capture / WasapiOut） | 系统混音与麦克风采集的标准方案；二期进程抓取走 `AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK`；M0 已用 3.3.0 验证环回采集 |
 | ASR | 阿里云百炼 Fun-ASR realtime（备选腾讯云实时语音识别大模型 2.0） | 个人实名可开通、双向流式；与翻译/TTS 同云，MVP 收敛到一套 Key；火山因仅企业可开通已移出（D-12） |
 | 翻译 | 阿里云百炼 qwen-mt-flash（降级通用 MT API） | 段级整段返回即首包，成本可忽略 |
-| TTS | 阿里云百炼 qwen3-tts-flash-realtime（备选腾讯云） | 实时流式，1 元/万字符，中英同音色 |
+| TTS | 阿里云百炼 qwen-audio-3.1-tts-flash（备选腾讯云） | 实时流式，1 元/万字符，中英同音色；模型名按 2026-12-16 实测更正（原快照 `qwen3-tts-flash-realtime` 返回 `InvalidParameter`） |
 
-以上已由决策记录 D-08～D-11 确认，尚未接入实测；依据见 [总架构设计](docs/总架构设计.md) §5 与 [模型与供应商](docs/模型与供应商.md)。
+以上已由决策记录 D-08～D-12 确认；三家供应商已完成真实鉴权调用，单段闭环已跑通（见 [2026-W51 实施记录](docs/实施记录/2026-W51.md)）。依据见 [总架构设计](docs/总架构设计.md) §5 与 [模型与供应商](docs/模型与供应商.md)。
 
 ## 目录结构
 
@@ -58,15 +58,15 @@
 │   ├── 问题复盘与预防.md            #   已发生问题的根因与预防措施
 │   └── 实施记录/                    #   按周记录实际改动、验证结果与遗留风险
 ├── src/                             # 源码
-│   ├── VoiceTranslator.Core/        #   跨平台核心：音频格式、段契约（M0 骨架）
-│   └── VoiceTranslator.Desktop/     #   桌面客户端（Avalonia + Windows 音频后端 + M0 诊断入口）
+│   ├── VoiceTranslator.Core/        #   跨平台核心：配置、段契约与状态机、供应商客户端、单段处理器
+│   └── VoiceTranslator.Desktop/     #   桌面客户端（Avalonia + Windows 音频后端 + 诊断入口）
 └── tests/
     └── VoiceTranslator.Core.Tests/  #   核心层单元测试
 ```
 
 ## 当前状态
 
-**M0 地基**：解决方案骨架可编译，Core 单元测试通过；WASAPI 环回采集与三家能力端点连通性已在本机验证。配置子系统已落地（`appsettings.json` + 用户配置 + 环境变量，`--verify-config` 可核对密钥来源），但功能代码尚未开始（无采集管线、无供应商客户端）。验证数字与未覆盖项见 [2026-W51 实施记录](docs/实施记录/2026-W51.md)。
+**M1 单段闭环（进行中）**：段契约（状态机、字段、丢弃原因）已定稿并落 Core；三个供应商客户端接口 + 阿里云实现 + 替身已完成；`--verify-e2e` 可把「一段音频 → 原文 → 译文 → 译文音频 → 播放」一次跑通并打印各阶段耗时，WAV 文件与 TTS 自环音频两种输入均支持。M0 的配置子系统、WASAPI 环回采集与三家真实鉴权仍有效。验证数字与未覆盖项见 [2026-W51 实施记录](docs/实施记录/2026-W51.md)。
 
 进度与里程碑见 [roadmap](docs/roadmap.md)。
 
@@ -104,9 +104,13 @@ dotnet build src/VoiceTranslator.Desktop/VoiceTranslator.Desktop.csproj -c Relea
 ```powershell
 dotnet run --project src/VoiceTranslator.Desktop -c Release -- --verify-config
 dotnet run --project src/VoiceTranslator.Desktop -c Release -- --verify-live
+dotnet run --project src/VoiceTranslator.Desktop -c Release -- --verify-e2e
+dotnet run --project src/VoiceTranslator.Desktop -c Release -- --verify-e2e .\sample.wav zh --segments 2
 dotnet run --project src/VoiceTranslator.Desktop -c Release -- --verify-loopback 5
 dotnet run --project src/VoiceTranslator.Desktop -c Release -- --verify-providers
 dotnet run --project src/VoiceTranslator.Desktop -c Release -- --verify-all 5
 ```
+
+`--verify-e2e` 是 M1 的单段闭环取证入口：不提供 WAV 时用 TTS 合成一句中文作为源音频（自环，仅验证链路），会真实调用三家接口并播放译文；`--segments N` 用于验证 ASR/TTS 连接在段间复用（输出会打印连接次数）。
 
 `--verify-config` 只报告每家密钥「是否配置」与「来自哪一层」，不回显密钥值。密钥读取优先级为**用户配置 > 环境变量 > 仓库 `appsettings.json` > 内置默认**：真实值放 `%APPDATA%\VoiceTranslator\appsettings.Local.json`，或用环境变量 `VT_ASR_API_KEY`、`VT_MT_API_KEY`、`VT_TTS_API_KEY` 兜底。`--verify-providers` 只验证端点可达性，配置密钥后才能做鉴权调用。不带参数运行时启动 Avalonia 主窗口。
