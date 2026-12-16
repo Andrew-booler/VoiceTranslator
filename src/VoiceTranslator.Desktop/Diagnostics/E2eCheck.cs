@@ -15,7 +15,9 @@ namespace VoiceTranslator.Desktop.Diagnostics;
 /// </summary>
 internal static class E2eCheck
 {
-    private const string SelfLoopSentence = "今天天气很好，我们下午去公园散步吧。";
+    /// <summary>自环源音频文本：约 5～6 秒，满足 M1 出口「5～10 秒中文音频」的取证要求。</summary>
+    private const string SelfLoopSentence =
+        "今天天气很好，我们下午去公园散步吧。顺便去看看附近新开的那家书店，听说里面还有咖啡区。";
 
     public static async Task<int> RunAsync(AppConfiguration configuration, string[] args)
     {
