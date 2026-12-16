@@ -10,8 +10,10 @@ using VoiceTranslator.Desktop.Audio;
 namespace VoiceTranslator.Desktop.Diagnostics;
 
 /// <summary>
-/// 单段闭环取证（M1 出口）：音频 → ASR → 翻译 → TTS → 播放，并打印各阶段耗时。
-/// 未提供 WAV 时用 TTS 合成一句中文作为源音频（自环，只用于跑通链路，不构成识别准确率证据）。
+/// 单段闭环取证（M1 出口，M2-5 起走正式播放路径）：音频 → ASR → 翻译 → TTS → 播放队列 → 队列泵 → 默认输出设备，
+/// 并打印各阶段耗时。未提供 WAV 时用 TTS 合成一句中文作为源音频（自环，只用于跑通链路，不构成识别准确率证据）。
+/// 文件输入没有实时采集，段按「刚采完」处理：<c>PcmEnd</c> = 提交时刻，因此 SL 只含处理与排队延迟。
+/// 取证链路不接回声抑制：多段复用同一段音频会被判成回声，掩盖链路本身的问题（回声见 `--verify-echo`）。
 /// </summary>
 internal static class E2eCheck
 {
@@ -65,45 +67,55 @@ internal static class E2eCheck
         using var player = new WasapiPcmPlayer();
         Console.WriteLine($"[e2e] 输出设备：{player.DeviceName}（{player.MixFormat.SampleRate}Hz/{player.MixFormat.Channels}ch/{player.MixFormat.BitsPerSample}bit）");
 
-        var pipeline = new SegmentPipeline(recognizer, translator, synthesizer);
         using var translatedPcm = new MemoryStream();
+        var queue = new PlaybackQueue();
+        await using var scheduler = new SegmentScheduler(
+            recognizer,
+            translator,
+            new ISpeechSynthesizer[] { synthesizer },
+            queue);
+
+        using var pumpStop = new CancellationTokenSource();
+        var pump = new PlaybackPump(
+            queue,
+            new TeeSink(player, translatedPcm),
+            segmentId => scheduler.NotifySegmentPlaying(segmentId),
+            segmentId => scheduler.NotifySegmentPlayed(segmentId));
+        var pumpTask = pump.RunAsync(pumpStop.Token);
+
         var results = new List<Segment>();
 
         foreach (var index in Enumerable.Range(1, segments))
         {
             Console.WriteLine();
             Console.WriteLine($"[e2e] --- 第 {index}/{segments} 段 ---");
-            // 段的 PCM 起止按会话单调时钟计算：段尾即「源语音结束」，是 SL 的起算点。
-            var feedStart = pipeline.Now;
-            var segment = new Segment($"s-{index:D6}", language, feedStart, feedStart + audio.Duration);
+            // 文件输入没有实时采集：把提交时刻当作「源语音结束」，SL 即处理与排队延迟。
+            var capturedAt = scheduler.Now;
+            var segment = new Segment($"s-{index:D6}", language, capturedAt - audio.Duration, capturedAt);
 
             var stopwatch = Stopwatch.StartNew();
-            var result = await pipeline.ProcessAsync(
-                segment,
-                PcmFeeder.FeedAsync(audio.Pcm, CancellationToken.None),
-                (frame, _) =>
-                {
-                    translatedPcm.Write(frame.Span);
-                    player.Enqueue(frame);
-                    return ValueTask.CompletedTask;
-                },
-                CancellationToken.None);
+            scheduler.Submit(segment, audio.Pcm);
+            await scheduler.WaitForIdleAsync();
             stopwatch.Stop();
 
-            results.Add(result);
-            Report(result, stopwatch.Elapsed);
+            results.Add(segment);
+            Report(segment, stopwatch.Elapsed);
 
-            if (result.State != SegmentState.Completed)
+            if (segment.State != SegmentState.Completed)
             {
                 break;
             }
         }
+
+        pumpStop.Cancel();
+        await pumpTask;
 
         await DrainAsync(player);
 
         Console.WriteLine();
         Console.WriteLine($"[e2e] ASR 连接次数：{recognizer.ConnectionCount}（段数 {results.Count}；段间复用成立时应为 1，D-16/Q-11）");
         Console.WriteLine($"[e2e] TTS 连接次数：{synthesizer.ConnectionCount}");
+        Console.WriteLine($"[e2e] 播放队列：写入设备 {pump.FramesWritten} 帧（20ms/帧），欠载补静音 {queue.Underruns} 次（FR-405）");
 
         var ok = results.Count == segments
                  && results.All(result => result.State == SegmentState.Completed)
@@ -178,6 +190,16 @@ internal static class E2eCheck
         await Task.Delay(200); // 等设备把最后一块缓冲播完
     }
 
+    /// <summary>把播放队列交出的帧同时落盘与送设备：WAV 供人工复核译文音频。</summary>
+    private sealed class TeeSink(WasapiPcmPlayer player, Stream mirror) : IPlaybackSink
+    {
+        public void Write(ReadOnlySpan<byte> pcm)
+        {
+            mirror.Write(pcm);
+            player.Write(pcm);
+        }
+    }
+
     private static void Report(Segment segment, TimeSpan total)
     {
         Console.WriteLine();
@@ -197,8 +219,9 @@ internal static class E2eCheck
             Console.WriteLine($"[e2e] SL（源语音结束 → 首帧送入播放）：{latency.TotalMilliseconds:F0}ms");
         }
 
-        Console.WriteLine($"[e2e] 总耗时（含 1:1 实时送音频）：{total.TotalMilliseconds:F0}ms");
-        Console.WriteLine("[e2e] 口径备注：M1 为文件输入，SL 含首次 ASR 建连（约 0.1s）与 300ms 收尾静音；M2 由长连接与 VAD 消除。");
+        Console.WriteLine($"[e2e] 总耗时（提交 → 该段播完）：{total.TotalMilliseconds:F0}ms");
+        Console.WriteLine("[e2e] 口径备注：文件输入没有实时采集，PcmEnd 取提交时刻，SL 只含处理与排队延迟；"
+                          + "首段仍含一次性建连（翻译 TLS、合成 WS），跨段比较时需剔除。");
     }
 
     private static void PrintMark(string label, TimeSpan? at, TimeSpan baseline)

@@ -1,13 +1,16 @@
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
+using VoiceTranslator.Core.Audio;
 
 namespace VoiceTranslator.Desktop.Audio;
 
 /// <summary>
 /// 把 Core 统一格式的 PCM 播到 WASAPI 默认输出设备（设备选择留给 M3 的 FR-403）。
-/// 首帧入队即视为「送入输出设备」，作为 SL 的终点（需求 §2）。
+/// 首帧写入设备即视为「送入输出设备」，作为 SL 的终点（需求 §2）。
+/// 既可由 <see cref="PlaybackPump"/> 按帧调用 <see cref="Write"/>（M2-5 起的正式播放路径），
+/// 也可由诊断入口整段 <see cref="Enqueue"/>（合成音、计时探针）。
 /// </summary>
-internal sealed class WasapiPcmPlayer : IDisposable
+internal sealed class WasapiPcmPlayer : IDisposable, IPlaybackSink
 {
     private readonly MMDeviceEnumerator _enumerator;
     private readonly MMDevice _device;
@@ -33,9 +36,12 @@ internal sealed class WasapiPcmPlayer : IDisposable
 
     public WaveFormat MixFormat { get; }
 
-    public void Enqueue(ReadOnlyMemory<byte> pcm)
+    public void Enqueue(ReadOnlyMemory<byte> pcm) => Write(pcm.Span);
+
+    /// <inheritdoc />
+    public void Write(ReadOnlySpan<byte> pcm)
     {
-        var converted = PcmConverter.ToDeviceFormat(pcm.Span, MixFormat);
+        var converted = PcmConverter.ToDeviceFormat(pcm, MixFormat);
         _buffer.AddSamples(converted, 0, converted.Length);
 
         if (!_started)

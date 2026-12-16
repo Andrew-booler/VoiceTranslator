@@ -234,6 +234,106 @@ public sealed class SegmentSchedulerTests
     }
 
     [Fact]
+    public async Task Echo_Hit_Drops_Segment_Before_Translation_And_Counts_By_Strategy()
+    {
+        var translator = new ProbeTranslator(5, null);
+        var queue = GenerousQueue();
+        var spy = new SpyEchoSuppressor(text =>
+            text == "S2" ? EchoDecision.Suppressed(EchoSuppressionStrategy.TextSimilarity) : EchoDecision.Accept);
+        await using var scheduler = new SegmentScheduler(
+            new ProbeRecognizer(finishDelayMs: 5),
+            translator,
+            new ISpeechSynthesizer[] { new ProbeSynthesizer(_ => 2, frameDelayMs: 1) },
+            queue,
+            echoSuppressor: spy);
+
+        var first = NewSegment(1);
+        var second = NewSegment(2);
+        scheduler.Submit(first, Audio(1));
+        scheduler.Submit(second, Audio(2));
+
+        await PlayToEndAsync(scheduler, queue);
+
+        Assert.Equal(SegmentState.Completed, first.State);
+        Assert.Equal(SegmentState.Dropped, second.State);
+        Assert.Equal(SegmentDropReason.EchoSuppressed, second.DropReason);
+        Assert.Contains("文本相似度", second.DropDetail);
+
+        // 判定必须发生在投递翻译之前：命中段没有任何翻译副作用。
+        Assert.Null(second.TranslationStartedAt);
+        Assert.Null(second.SynthesisStartedAt);
+        Assert.Null(second.TranslatedText);
+
+        // 判定输入用原文 + PcmEnd（采集结束时刻），与播放登记同一时钟。
+        Assert.Contains(("S2", second.PcmEnd), spy.Evaluations);
+
+        Assert.Equal(1, scheduler.EchoSuppressedCount);
+        Assert.Equal(1, scheduler.EchoSuppressedByStrategy[EchoSuppressionStrategy.TextSimilarity]);
+        Assert.False(scheduler.EchoSuppressedByStrategy.ContainsKey(EchoSuppressionStrategy.PlaybackWindow));
+    }
+
+    [Fact]
+    public async Task Accepted_Segment_Evaluates_With_PcmEnd_And_Plays_To_Completion()
+    {
+        var queue = GenerousQueue();
+        var spy = new SpyEchoSuppressor(_ => EchoDecision.Accept);
+        await using var scheduler = new SegmentScheduler(
+            new ProbeRecognizer(finishDelayMs: 5),
+            new ProbeTranslator(5, null),
+            new ISpeechSynthesizer[] { new ProbeSynthesizer(_ => 2, frameDelayMs: 1) },
+            queue,
+            echoSuppressor: spy);
+
+        var segment = NewSegment(1);
+        scheduler.Submit(segment, Audio(1));
+
+        await PlayToEndAsync(scheduler, queue);
+
+        Assert.Equal(SegmentState.Completed, segment.State);
+        Assert.Contains(("S1", segment.PcmEnd), spy.Evaluations);
+        Assert.Equal(0, scheduler.EchoSuppressedCount);
+    }
+
+    [Fact]
+    public async Task Playback_Record_Uses_Actual_Dequeue_Times_And_Segment_Texts()
+    {
+        var queue = GenerousQueue();
+        var spy = new SpyEchoSuppressor(_ => EchoDecision.Accept);
+        await using var scheduler = new SegmentScheduler(
+            new ProbeRecognizer(finishDelayMs: 5),
+            new ProbeTranslator(5, null),
+            new ISpeechSynthesizer[] { new ProbeSynthesizer(_ => 4, frameDelayMs: 1) },
+            queue,
+            echoSuppressor: spy);
+
+        var segment = NewSegment(1);
+        scheduler.Submit(segment, Audio(1));
+
+        // 合成早已完成，但播放侧晚 150ms 才出队：播放区间的起点必须是出队时刻，不是合成首帧时刻。
+        await WaitUntilAsync(() => queue.PendingSegments > 0);
+        await Task.Delay(150);
+
+        var firstFrame = await WaitForFirstFrameAsync(queue);
+        Assert.True(scheduler.NotifySegmentPlaying(firstFrame.SegmentId));
+
+        await PlayToEndAsync(scheduler, queue);
+
+        var record = spy.Recordings[^1];
+        Assert.Equal(segment.FirstPlaybackFrameSubmittedAt, record.StartAt);
+        Assert.Equal(segment.EndedAt, record.EndAt);
+        Assert.True(record.EndAt > record.StartAt);
+        Assert.Equal("S1", record.SourceText);
+        Assert.Equal("T1", record.TranslatedText);
+        Assert.True(
+            record.StartAt - segment.SynthesisFirstFrameAt >= TimeSpan.FromMilliseconds(100),
+            $"播放起点 {record.StartAt} 应明显晚于合成首帧 {segment.SynthesisFirstFrameAt}。");
+
+        // 首帧先登记一次「进行中的播放」，末帧再登记完整区间。
+        Assert.True(spy.Recordings.Count >= 2, "应同时登记进行中的播放与完整播放区间。");
+        Assert.All(spy.Recordings, item => Assert.Equal("T1", item.TranslatedText));
+    }
+
+    [Fact]
     public async Task Dispose_Drops_Pending_Segments_As_Session_Stopped()
     {
         var recognizer = new ProbeRecognizer(finishDelayMs: 5_000);
@@ -313,6 +413,22 @@ public sealed class SegmentSchedulerTests
         }
     }
 
+    private static async Task<bool> WaitUntilAsync(Func<bool> condition)
+    {
+        var deadline = Stopwatch.StartNew();
+        while (!condition())
+        {
+            if (deadline.Elapsed > TimeSpan.FromSeconds(5))
+            {
+                return false;
+            }
+
+            await Task.Delay(2);
+        }
+
+        return true;
+    }
+
     private static async Task<PlaybackFrame> WaitForFirstFrameAsync(PlaybackQueue queue)
     {
         var buffer = new byte[queue.FrameBytes];
@@ -351,6 +467,54 @@ public sealed class SegmentSchedulerTests
         public List<string> Order { get; } = new();
 
         public int Underruns { get; set; }
+    }
+
+    /// <summary>回声抑制替身：按判定函数返回结果，并记录播放登记与判定入参，用于验证接入位置与时刻口径。</summary>
+    private sealed class SpyEchoSuppressor(Func<string, EchoDecision> decide) : IEchoSuppressor
+    {
+        private readonly object _gate = new();
+        private readonly List<PlaybackRecord> _recordings = new();
+        private readonly List<(string Text, TimeSpan CapturedAt)> _evaluations = new();
+
+        public IReadOnlyList<PlaybackRecord> Recordings
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _recordings.ToArray();
+                }
+            }
+        }
+
+        public IReadOnlyList<(string Text, TimeSpan CapturedAt)> Evaluations
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _evaluations.ToArray();
+                }
+            }
+        }
+
+        public void RegisterPlayback(PlaybackRecord playback)
+        {
+            lock (_gate)
+            {
+                _recordings.Add(playback);
+            }
+        }
+
+        public EchoDecision Evaluate(string sourceText, TimeSpan capturedAt)
+        {
+            lock (_gate)
+            {
+                _evaluations.Add((sourceText, capturedAt));
+            }
+
+            return decide(sourceText);
+        }
     }
 
     /// <summary>识别替身：按段音频首字节产出「S{段号}」，记录会话并发上限（D-16 要求恒为 1）。</summary>

@@ -13,7 +13,8 @@ namespace VoiceTranslator.Core.Pipeline;
 /// 播放侧契约：按 20ms 帧调用 <see cref="PlaybackQueue.TryReadFrame"/>；
 /// 取到某段第一个数据帧（<see cref="PlaybackFrame.IsSegmentFirst"/>）时调用 <see cref="NotifySegmentPlaying"/>，
 /// 写完该段末帧（<see cref="PlaybackFrame.IsSegmentEnd"/>）后调用 <see cref="NotifySegmentPlayed"/>。
-/// 两个通知分别对应 SL 终点（首帧送入输出设备）与段的 Completed（docs/音频链路设计.md §5）。
+/// 两个通知分别对应 SL 终点（首帧送入输出设备）与段的 Completed（docs/音频链路设计.md §5），
+/// 同时以**实际出队时刻**登记该段的播放区间，供回声抑制策略 ① 判定（docs/翻译流水线设计.md §1.5）。
 /// </summary>
 public sealed class SegmentScheduler : IAsyncDisposable
 {
@@ -24,6 +25,7 @@ public sealed class SegmentScheduler : IAsyncDisposable
     private readonly TranslationStage _translation;
     private readonly SynthesisStage[] _synthesisStages;
     private readonly PlaybackQueue _playback;
+    private readonly IEchoSuppressor? _echoSuppressor;
     private readonly Func<TimeSpan> _clock;
 
     private readonly SemaphoreSlim _recognitionGate = new(1, 1);
@@ -36,6 +38,7 @@ public sealed class SegmentScheduler : IAsyncDisposable
     private readonly Dictionary<string, Feed> _feeds = new(StringComparer.Ordinal);
     private readonly List<Segment> _segments = new();
     private readonly List<string> _backlogVictims = new();
+    private readonly ConcurrentDictionary<EchoSuppressionStrategy, int> _echoCounts = new();
     private readonly CancellationTokenSource _shutdown = new();
 
     private TaskCompletionSource _idle = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -54,13 +57,18 @@ public sealed class SegmentScheduler : IAsyncDisposable
     /// </param>
     /// <param name="playbackQueue">段级播放队列，由播放侧消费。</param>
     /// <param name="clock">会话单调时钟；默认从构造时开始计时（FR-702）。</param>
+    /// <param name="echoSuppressor">
+    /// 回声抑制策略（D-17）：在 <see cref="SegmentState.Recognized"/> 之后、投递翻译之前判定，
+    /// 命中即以 <see cref="SegmentDropReason.EchoSuppressed"/> 丢弃该段。为 null 时不判定（不播报模式与取证入口）。
+    /// </param>
     public SegmentScheduler(
         ISpeechRecognizer recognizer,
         ITranslator translator,
         IReadOnlyList<ISpeechSynthesizer> synthesizers,
         PlaybackQueue playbackQueue,
         SegmentTimeouts? timeouts = null,
-        Func<TimeSpan>? clock = null)
+        Func<TimeSpan>? clock = null,
+        IEchoSuppressor? echoSuppressor = null)
     {
         ArgumentNullException.ThrowIfNull(recognizer);
         ArgumentNullException.ThrowIfNull(translator);
@@ -84,6 +92,7 @@ public sealed class SegmentScheduler : IAsyncDisposable
         }
 
         _playback = playbackQueue;
+        _echoSuppressor = echoSuppressor;
         _recognition = new RecognitionStage(recognizer, resolvedTimeouts, _clock);
         _translation = new TranslationStage(translator, resolvedTimeouts, _clock);
         _synthesisStages = synthesizers.Select(client => new SynthesisStage(client, resolvedTimeouts, _clock)).ToArray();
@@ -124,6 +133,16 @@ public sealed class SegmentScheduler : IAsyncDisposable
 
     /// <summary>按 FR-404 丢弃的段数累计。</summary>
     public long BacklogDrops => Interlocked.Read(ref _backlogDrops);
+
+    /// <summary>被回声抑制丢弃的段数累计（FR-107）。</summary>
+    public int EchoSuppressedCount => EchoSuppressedByStrategy.Values.Sum();
+
+    /// <summary>
+    /// 按命中方案分别累计的回声抑制次数（FR-107、NFR-11）：需求 §5「同文本重复翻译次数为 0」的取证数据，
+    /// M3 的会话日志直接取本快照即可，不在此处写盘（Core 不做 I/O）。
+    /// </summary>
+    public IReadOnlyDictionary<EchoSuppressionStrategy, int> EchoSuppressedByStrategy =>
+        new Dictionary<EchoSuppressionStrategy, int>(_echoCounts);
 
     /// <summary>观测到的翻译最大并发（验证并发上限用）。</summary>
     public int MaxTranslationConcurrency => Volatile.Read(ref _maxTranslationActive);
@@ -172,11 +191,15 @@ public sealed class SegmentScheduler : IAsyncDisposable
         return segment;
     }
 
-    /// <summary>播放侧取到某段第一个数据帧时调用：记录 SL 终点（首帧送入输出设备）。</summary>
+    /// <summary>
+    /// 播放侧取到某段第一个数据帧并送入输出设备后调用：记录 SL 终点并登记该段播放起点。
+    /// 起点按**实际出队时刻**取，不能取合成完成时刻——积压会让播放延后（docs/音频链路设计.md §6）。
+    /// </summary>
     public bool NotifySegmentPlaying(string segmentId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(segmentId);
 
+        PlaybackRecord? started = null;
         lock (_sync)
         {
             if (!_feeds.TryGetValue(segmentId, out var feed) || feed.Segment.State != SegmentState.Synthesizing)
@@ -184,16 +207,36 @@ public sealed class SegmentScheduler : IAsyncDisposable
                 return false;
             }
 
-            feed.Segment.Advance(SegmentState.Playing, _clock());
-            return true;
+            var now = _clock();
+            feed.Segment.Advance(SegmentState.Playing, now);
+            feed.PlaybackStartedAt = now;
+
+            if (_echoSuppressor is not null)
+            {
+                // 先登记「进行中的播放」（终点暂取首帧时刻）：回声可能在播放尚未结束时就被切段并识别完成，
+                // 若只等末帧再登记，策略 ① 会漏掉整个播放过程中的回声。末帧时会登记完整区间。
+                started = new PlaybackRecord(
+                    feed.Segment.SourceText ?? string.Empty,
+                    feed.Segment.TranslatedText ?? string.Empty,
+                    now,
+                    now);
+            }
         }
+
+        if (started is { } record)
+        {
+            _echoSuppressor!.RegisterPlayback(record);
+        }
+
+        return true;
     }
 
-    /// <summary>播放侧写完某段最后一帧后调用：段进入 Completed 并记录结束时刻。</summary>
+    /// <summary>播放侧写完某段最后一帧后调用：段进入 Completed、记录结束时刻，并登记完整播放区间。</summary>
     public bool NotifySegmentPlayed(string segmentId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(segmentId);
 
+        PlaybackRecord? completed = null;
         lock (_sync)
         {
             if (!_feeds.TryGetValue(segmentId, out var feed) || feed.Segment.State != SegmentState.Playing)
@@ -201,10 +244,29 @@ public sealed class SegmentScheduler : IAsyncDisposable
                 return false;
             }
 
-            feed.Segment.Advance(SegmentState.Completed, _clock());
+            var now = _clock();
+            feed.Segment.Advance(SegmentState.Completed, now);
+
+            if (_echoSuppressor is not null)
+            {
+                // 终点取「末帧写入输出设备」的时刻；末帧真正播完还差一帧长与设备缓冲（约 100ms），
+                // 由策略 ① 的 500ms 尾保护带覆盖，故不在此处附加补偿。
+                completed = new PlaybackRecord(
+                    feed.Segment.SourceText ?? string.Empty,
+                    feed.Segment.TranslatedText ?? string.Empty,
+                    feed.PlaybackStartedAt ?? now,
+                    now);
+            }
+
             SettleLocked(feed);
-            return true;
         }
+
+        if (completed is { } record)
+        {
+            _echoSuppressor!.RegisterPlayback(record);
+        }
+
+        return true;
     }
 
     /// <summary>等待所有已提交段到达终态（测试与诊断入口用），不参与生产播报路径。</summary>
@@ -265,6 +327,11 @@ public sealed class SegmentScheduler : IAsyncDisposable
 
             segment.SetSourceText(sourceText);
 
+            if (IsEcho(sourceText, segment))
+            {
+                return;
+            }
+
             var translatedText = await TranslateAsync(segment, sourceText, token);
             if (segment.State == SegmentState.Dropped)
             {
@@ -286,6 +353,39 @@ public sealed class SegmentScheduler : IAsyncDisposable
             FinishFeeding(feed);
         }
     }
+
+    /// <summary>
+    /// 在「识别完成 → 投递翻译」之间判定回声（FR-107、D-17）：命中即丢弃并计入命中方案，
+    /// 不产生翻译与合成调用。判定所需的时间基准是段的 <see cref="Segment.PcmEnd"/>，与播放登记同一会话时钟。
+    /// </summary>
+    private bool IsEcho(string sourceText, Segment segment)
+    {
+        if (_echoSuppressor is null)
+        {
+            return false;
+        }
+
+        var decision = _echoSuppressor.Evaluate(sourceText, segment.PcmEnd);
+        if (!decision.IsEcho)
+        {
+            return false;
+        }
+
+        var strategy = decision.Strategy ?? EchoSuppressionStrategy.PlaybackWindow;
+        _echoCounts.AddOrUpdate(strategy, 1, static (_, count) => count + 1);
+        DropIfRunning(
+            segment,
+            SegmentDropReason.EchoSuppressed,
+            $"回声抑制命中（{Describe(strategy)}，FR-107）：该段采集结束时刻落在已播区间内，或文本与已播内容高度相似。");
+        return true;
+    }
+
+    private static string Describe(EchoSuppressionStrategy strategy) => strategy switch
+    {
+        EchoSuppressionStrategy.PlaybackWindow => "策略①播放时间窗",
+        EchoSuppressionStrategy.TextSimilarity => "策略②文本相似度",
+        _ => strategy.ToString(),
+    };
 
     private async Task<string> RecognizeAsync(Feed feed, byte[] pcm, CancellationToken token)
     {
@@ -553,6 +653,9 @@ public sealed class SegmentScheduler : IAsyncDisposable
         public bool FeedingDone { get; set; }
 
         public bool Settled { get; set; }
+
+        /// <summary>该段首帧送入输出设备的会话时刻（播放起点），由播放侧通知写入。</summary>
+        public TimeSpan? PlaybackStartedAt { get; set; }
 
         public Task? Task { get; set; }
     }
