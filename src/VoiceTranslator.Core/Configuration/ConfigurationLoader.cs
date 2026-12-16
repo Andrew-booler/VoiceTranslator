@@ -115,6 +115,7 @@ public static class ConfigurationLoader
         builder.TtsType = ReadString(root, "providers", "tts", "type") ?? builder.TtsType;
         builder.TtsVoice = ReadString(root, "providers", "tts", "voice") ?? builder.TtsVoice;
         builder.TtsSpeed = ReadDouble(root, "providers", "tts", "speed") ?? builder.TtsSpeed;
+        builder.TtsConcurrency = ReadInt32(root, "providers", "tts", "concurrency") ?? builder.TtsConcurrency;
         builder.OutputDevice = ReadString(root, "audio", "output", "device") ?? builder.OutputDevice;
 
         builder.InputSource = ReadString(root, "audio", "input", "source") ?? builder.InputSource;
@@ -242,6 +243,7 @@ public static class ConfigurationLoader
         public string TtsType = TtsConfiguration.DefaultType;
         public string TtsVoice = string.Empty;
         public double TtsSpeed = TtsConfiguration.DefaultSpeed;
+        public int TtsConcurrency = TtsConfiguration.DefaultConcurrency;
         public string TtsApiKey = string.Empty;
         public ApiKeySource TtsApiKeySource = ApiKeySource.NotConfigured;
 
@@ -283,6 +285,9 @@ public static class ConfigurationLoader
                 warnings.Add($"providers.mt.contextSegments 取值为 {contextSegments}，不能为负，已回退默认 {MtConfiguration.DefaultContextSegments}。");
                 contextSegments = MtConfiguration.DefaultContextSegments;
             }
+
+            var ttsConcurrency = InRange(
+                warnings, "providers.tts.concurrency", TtsConcurrency, 1, 2, TtsConfiguration.DefaultConcurrency);
 
             if (string.Equals(AsrType, "tencent", StringComparison.OrdinalIgnoreCase)
                 && string.IsNullOrWhiteSpace(AsrAppId))
@@ -362,6 +367,7 @@ public static class ConfigurationLoader
                         Type = TtsType,
                         Voice = TtsVoice,
                         Speed = speed,
+                        Concurrency = ttsConcurrency,
                         ApiKey = TtsApiKey,
                         ApiKeySource = TtsApiKeySource,
                     },

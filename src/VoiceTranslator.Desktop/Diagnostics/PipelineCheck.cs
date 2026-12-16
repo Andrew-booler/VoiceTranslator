@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using VoiceTranslator.Core.Audio;
+using VoiceTranslator.Core.Configuration;
 using VoiceTranslator.Core.Pipeline;
 using VoiceTranslator.Core.Providers;
 
@@ -16,10 +17,14 @@ internal static class PipelineCheck
     private const int SegmentCount = 7;
     private const int FailTranslationAt = 4;
 
-    public static async Task<int> RunAsync()
+    public static async Task<int> RunAsync(TtsConfiguration? tts = null)
     {
+        var ttsConfiguration = tts ?? new TtsConfiguration();
         Console.WriteLine("[pipeline] 三段并行管线取证：ASR → 翻译 → TTS → 播放队列（全替身，无声、无网络）");
         Console.WriteLine($"[pipeline] 参数：{SegmentCount} 段、每段 {FramesPerSegment * 20}ms 译文音频、播放 20ms/帧、待播上限 5000ms/3 段");
+        Console.WriteLine($"[pipeline] 配置 providers.tts.concurrency={ttsConfiguration.Concurrency}"
+                          + $"（默认 {TtsConfiguration.DefaultConcurrency}；2 路需 2 个客户端实例 / 2 条连接，默认关闭）；"
+                          + $"本次用 {2} 个替身验证并发上限可达 2");
 
         var queue = new PlaybackQueue(maxPendingAudioMs: 5000, maxPendingSegments: 3);
         var recognizer = new SyntheticRecognizer();

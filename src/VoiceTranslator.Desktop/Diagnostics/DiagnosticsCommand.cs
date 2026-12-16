@@ -17,7 +17,7 @@ internal static class DiagnosticsCommand
             "--verify-loopback" => LoopbackCheck.Run(ParseSeconds(args)),
             "--verify-capture" => CaptureCheck.Run(args),
             "--verify-vad" => VadCheck.Run(args, configuration.Configuration.Audio.Vad.ToVadOptions()),
-            "--verify-pipeline" => PipelineCheck.RunAsync().GetAwaiter().GetResult(),
+            "--verify-pipeline" => PipelineCheck.RunAsync(configuration.Configuration.Providers.Tts).GetAwaiter().GetResult(),
             "--verify-echo" => EchoCheck.RunAsync(configuration.Configuration.Audio.Echo).GetAwaiter().GetResult(),
             "--verify-circuit" => CircuitCheck.RunAsync().GetAwaiter().GetResult(),
             "--verify-playback" => PlaybackCheck.RunAsync(configuration.Configuration.Audio.Output).GetAwaiter().GetResult(),

@@ -22,7 +22,8 @@ internal static class ConfigCheck
         PrintProvider("providers.mt ", configuration.Providers.Mt.Type, configuration.Providers.Mt.ApiKeySource,
             $"contextSegments={configuration.Providers.Mt.ContextSegments}");
         PrintProvider("providers.tts", configuration.Providers.Tts.Type, configuration.Providers.Tts.ApiKeySource,
-            $"voice={(string.IsNullOrWhiteSpace(configuration.Providers.Tts.Voice) ? "供应商默认" : configuration.Providers.Tts.Voice)}, speed={configuration.Providers.Tts.Speed}");
+            $"voice={(string.IsNullOrWhiteSpace(configuration.Providers.Tts.Voice) ? "供应商默认" : configuration.Providers.Tts.Voice)}, "
+            + $"speed={configuration.Providers.Tts.Speed}, concurrency={configuration.Providers.Tts.Concurrency}");
 
         var audio = configuration.Audio;
         Console.WriteLine($"[config] audio.input：source={audio.Input.Source}, "

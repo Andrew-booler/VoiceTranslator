@@ -82,12 +82,18 @@ public sealed record TtsConfiguration
 
     public const double DefaultSpeed = 1.0;
 
+    /// <summary>合成并发，默认 1 路（docs/翻译流水线设计.md §2.2：2 路需要 2 个客户端实例 / 2 条连接）。</summary>
+    public const int DefaultConcurrency = 1;
+
     public string Type { get; init; } = DefaultType;
 
     /// <summary>音色；空串表示使用供应商默认音色（FR-402 音色待定）。</summary>
     public string Voice { get; init; } = string.Empty;
 
     public double Speed { get; init; } = DefaultSpeed;
+
+    /// <summary>合成并发路数，范围 1～2；即合成客户端池大小，默认关闭 2 路。</summary>
+    public int Concurrency { get; init; } = DefaultConcurrency;
 
     public string ApiKey { get; init; } = string.Empty;
 

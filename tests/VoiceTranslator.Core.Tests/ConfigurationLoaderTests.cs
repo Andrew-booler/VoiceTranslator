@@ -149,6 +149,21 @@ public sealed class ConfigurationLoaderTests : IDisposable
     }
 
     [Fact]
+    public void Tts_Concurrency_Is_Bounded_To_Two()
+    {
+        Assert.Equal(1, Load().Configuration.Providers.Tts.Concurrency);
+
+        WriteFile(BasePath, """{ "providers": { "tts": { "concurrency": 2 } } }""");
+        Assert.Equal(2, Load().Configuration.Providers.Tts.Concurrency);
+
+        WriteFile(BasePath, """{ "providers": { "tts": { "concurrency": 3 } } }""");
+        var result = Load();
+
+        Assert.Equal(TtsConfiguration.DefaultConcurrency, result.Configuration.Providers.Tts.Concurrency);
+        Assert.Contains(result.Warnings, warning => warning.Contains("providers.tts.concurrency", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Audio_Defaults_Match_Design_Table()
     {
         var audio = Load().Configuration.Audio;
