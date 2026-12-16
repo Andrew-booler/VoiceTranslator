@@ -103,6 +103,7 @@ dotnet build src/VoiceTranslator.Desktop/VoiceTranslator.Desktop.csproj -c Relea
 
 ```powershell
 dotnet run --project src/VoiceTranslator.Desktop -c Release -- --verify-config
+dotnet run --project src/VoiceTranslator.Desktop -c Release -- --verify-live
 dotnet run --project src/VoiceTranslator.Desktop -c Release -- --verify-loopback 5
 dotnet run --project src/VoiceTranslator.Desktop -c Release -- --verify-providers
 dotnet run --project src/VoiceTranslator.Desktop -c Release -- --verify-all 5
