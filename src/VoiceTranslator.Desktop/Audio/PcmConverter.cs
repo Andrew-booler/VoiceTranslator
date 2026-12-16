@@ -10,7 +10,7 @@ namespace VoiceTranslator.Desktop.Audio;
 /// </summary>
 internal static class PcmConverter
 {
-    public static byte[] ToDeviceFormat(ReadOnlySpan<byte> source, WaveFormat target)
+    public static byte[] ToDeviceFormat(ReadOnlySpan<byte> source, WaveFormat target, double gain = 1.0)
     {
         var inputSamples = source.Length / 2;
         if (inputSamples == 0)
@@ -18,6 +18,7 @@ internal static class PcmConverter
             return [];
         }
 
+        var clampedGain = double.IsNaN(gain) ? 1.0 : Math.Clamp(gain, 0, 1);
         var bytesPerSample = target.BitsPerSample / 8;
         var outputSamples = (int)Math.Round((double)inputSamples * target.SampleRate / PcmFormat.Speech16kMono.SampleRate);
         var buffer = new byte[outputSamples * target.Channels * bytesPerSample];
@@ -31,7 +32,7 @@ internal static class PcmConverter
             var fraction = position - left;
             var first = ReadSample(source, left, inputSamples);
             var second = ReadSample(source, left + 1, inputSamples);
-            var sample = (float)(first + (second - first) * fraction);
+            var sample = (float)((first + (second - first) * fraction) * clampedGain);
 
             for (var channel = 0; channel < target.Channels; channel++)
             {
