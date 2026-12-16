@@ -1,26 +1,31 @@
+using VoiceTranslator.Core.Configuration;
+
 namespace VoiceTranslator.Desktop.Diagnostics;
 
-/// <summary>M0 诊断入口：不启动 UI，只验证本机音频与供应商网络可达性。</summary>
+/// <summary>M0 诊断入口：不启动 UI，只验证本机配置、音频与供应商网络可达性。</summary>
 internal static class DiagnosticsCommand
 {
-    public static int Run(string[] args)
+    public static int Run(string[] args, ConfigurationLoadResult configuration)
     {
         return args[0].ToLowerInvariant() switch
         {
+            "--verify-config" => ConfigCheck.Run(configuration),
             "--verify-loopback" => LoopbackCheck.Run(ParseSeconds(args)),
-            "--verify-providers" => ProviderConnectivityCheck.RunAsync().GetAwaiter().GetResult(),
-            "--verify-all" => RunAll(args),
+            "--verify-providers" => ProviderConnectivityCheck.RunAsync(configuration.Configuration).GetAwaiter().GetResult(),
+            "--verify-all" => RunAll(args, configuration),
             _ => Usage(),
         };
     }
 
-    private static int RunAll(string[] args)
+    private static int RunAll(string[] args, ConfigurationLoadResult configuration)
     {
         var seconds = ParseSeconds(args);
+        var config = ConfigCheck.Run(configuration);
+        Console.WriteLine();
         var loopback = LoopbackCheck.Run(seconds);
         Console.WriteLine();
-        var providers = ProviderConnectivityCheck.RunAsync().GetAwaiter().GetResult();
-        return loopback == 0 && providers == 0 ? 0 : 1;
+        var providers = ProviderConnectivityCheck.RunAsync(configuration.Configuration).GetAwaiter().GetResult();
+        return config == 0 && loopback == 0 && providers == 0 ? 0 : 1;
     }
 
     private static int ParseSeconds(string[] args)
@@ -31,9 +36,10 @@ internal static class DiagnosticsCommand
     private static int Usage()
     {
         Console.WriteLine("用法：");
+        Console.WriteLine("  VoiceTranslator.Desktop --verify-config          检查配置解析结果与密钥来源");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-loopback [秒数]   验证 WASAPI 环回采集（默认 5 秒）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-providers        验证 ASR / 翻译 / TTS 端点可达性");
-        Console.WriteLine("  VoiceTranslator.Desktop --verify-all [秒数]       依次执行以上两项");
+        Console.WriteLine("  VoiceTranslator.Desktop --verify-all [秒数]       依次执行以上三项");
         Console.WriteLine();
         Console.WriteLine("不带参数时启动 Avalonia 主窗口。");
         return 2;

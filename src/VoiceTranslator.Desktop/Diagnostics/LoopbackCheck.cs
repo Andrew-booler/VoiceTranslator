@@ -17,7 +17,8 @@ internal static class LoopbackCheck
         {
             using var enumerator = new MMDeviceEnumerator();
             using var device = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
-            var mix = device.AudioClient.MixFormat;
+            using var audioClient = device.CreateAudioClient();
+            var mix = audioClient.MixFormat;
 
             Console.WriteLine($"[loopback] 默认播放设备：{device.FriendlyName}");
             Console.WriteLine($"[loopback] 混音格式：{mix.SampleRate}Hz / {mix.Channels}ch / {mix.BitsPerSample}bit / {mix.Encoding}");
@@ -26,12 +27,16 @@ internal static class LoopbackCheck
             var callbacks = 0;
             double peak = 0;
 
-            using var capture = new WasapiLoopbackCapture(device);
-            capture.DataAvailable += (_, e) =>
+            using var capture = new WasapiRecorderBuilder()
+                .WithDevice(device)
+                .WithLoopbackCapture()
+                .WithSharedMode()
+                .Build();
+            capture.DataAvailable += (buffer, flags, devicePosition, qpcPosition) =>
             {
                 Interlocked.Increment(ref callbacks);
-                Interlocked.Add(ref totalBytes, e.BytesRecorded);
-                var currentPeak = Peak(e.Buffer, e.BytesRecorded, capture.WaveFormat);
+                Interlocked.Add(ref totalBytes, buffer.Length);
+                var currentPeak = Peak(buffer, capture.WaveFormat);
                 if (currentPeak > peak)
                 {
                     peak = currentPeak;
@@ -53,7 +58,11 @@ internal static class LoopbackCheck
             provider.AddSamples(tone, 0, tone.Length);
 
             var elapsed = System.Diagnostics.Stopwatch.StartNew();
-            using var output = new WasapiOut(device, AudioClientShareMode.Shared, false, 100);
+            using var output = new WasapiPlayerBuilder()
+                .WithDevice(device)
+                .WithSharedMode()
+                .WithLatency(100)
+                .Build();
             output.Init(provider);
             output.Play();
 
@@ -125,22 +134,22 @@ internal static class LoopbackCheck
         return buffer;
     }
 
-    private static double Peak(byte[] buffer, int bytesRecorded, WaveFormat format)
+    private static double Peak(ReadOnlySpan<byte> buffer, WaveFormat format)
     {
         double peak = 0;
 
         if (IsFloatFormat(format))
         {
-            for (var i = 0; i + 4 <= bytesRecorded; i += 4)
+            for (var i = 0; i + 4 <= buffer.Length; i += 4)
             {
-                peak = Math.Max(peak, Math.Abs(BitConverter.ToSingle(buffer, i)));
+                peak = Math.Max(peak, Math.Abs(BitConverter.ToSingle(buffer[i..])));
             }
         }
         else if (format.BitsPerSample == 16)
         {
-            for (var i = 0; i + 2 <= bytesRecorded; i += 2)
+            for (var i = 0; i + 2 <= buffer.Length; i += 2)
             {
-                peak = Math.Max(peak, Math.Abs(BitConverter.ToInt16(buffer, i) / 32768.0));
+                peak = Math.Max(peak, Math.Abs(BitConverter.ToInt16(buffer[i..]) / 32768.0));
             }
         }
 

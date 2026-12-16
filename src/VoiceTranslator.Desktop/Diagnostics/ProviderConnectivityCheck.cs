@@ -1,31 +1,32 @@
 using System.Net.Http;
 using System.Net.WebSockets;
+using VoiceTranslator.Core.Configuration;
 
 namespace VoiceTranslator.Desktop.Diagnostics;
 
 /// <summary>
-/// 验证三家能力的端点可达性：ASR（火山引擎）、翻译与 TTS（阿里云百炼）。
+/// 验证各能力端点的可达性：ASR（阿里百炼 / 腾讯云）、翻译与 TTS（阿里云百炼）。
 /// 未配置密钥时只能证明 DNS/TLS/HTTP 链路可达与鉴权拒绝，不能证明模型可用。
 /// </summary>
 internal static class ProviderConnectivityCheck
 {
     private static readonly (string Stage, string Url)[] HttpsTargets =
     {
-        ("ASR-火山", "https://openspeech.bytedance.com/"),
+        ("ASR-百炼", "https://dashscope.aliyuncs.com/api-ws/v1/inference"),
+        ("ASR-腾讯", "https://asr.cloud.tencent.com/"),
         ("MT-百炼", "https://dashscope.aliyuncs.com/compatible-mode/v1/models"),
         ("TTS-百炼", "https://dashscope.aliyuncs.com/api-ws/v1/inference"),
     };
 
     private static readonly (string Stage, string Url)[] WebSocketTargets =
     {
-        ("ASR-火山", "wss://openspeech.bytedance.com/api/v2/asr"),
-        ("TTS-百炼", "wss://dashscope.aliyuncs.com/api-ws/v1/inference"),
+        ("ASR-百炼", "wss://dashscope.aliyuncs.com/api-ws/v1/inference"),
     };
 
-    public static async Task<int> RunAsync()
+    public static async Task<int> RunAsync(AppConfiguration configuration)
     {
         Console.WriteLine("[providers] 开始验证供应商端点可达性…");
-        PrintKeyPresence();
+        PrintKeyPresence(configuration);
 
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
         var allReachable = true;
@@ -41,18 +42,26 @@ internal static class ProviderConnectivityCheck
         }
 
         Console.WriteLine("[providers] 说明：以上只验证端点级连通性，未做鉴权调用与模型质量验证；");
-        Console.WriteLine("           配置 VT_ASR_API_KEY / VT_MT_API_KEY / VT_TTS_API_KEY 后才能做真实请求。");
+        Console.WriteLine("           通过 --verify-config 确认密钥已配置后，才能在 M1 做真实请求。");
         Console.WriteLine($"[providers] 结果：{(allReachable ? "PASS（端点均可达）" : "FAIL（存在不可达端点）")}");
         return allReachable ? 0 : 1;
     }
 
-    private static void PrintKeyPresence()
+    private static void PrintKeyPresence(AppConfiguration configuration)
     {
-        foreach (var name in new[] { "VT_ASR_API_KEY", "VT_MT_API_KEY", "VT_TTS_API_KEY" })
-        {
-            var configured = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(name));
-            Console.WriteLine($"[providers] {name}：{(configured ? "已配置" : "未配置")}");
-        }
+        var providers = configuration.Providers;
+        PrintKeyState("providers.asr.apiKey", providers.Asr.ApiKeySource, ConfigurationLoader.AsrApiKeyVariable);
+        PrintKeyState("providers.mt.apiKey ", providers.Mt.ApiKeySource, ConfigurationLoader.MtApiKeyVariable);
+        PrintKeyState("providers.tts.apiKey", providers.Tts.ApiKeySource, ConfigurationLoader.TtsApiKeyVariable);
+    }
+
+    private static void PrintKeyState(string key, ApiKeySource source, string variable)
+    {
+        var state = source == ApiKeySource.NotConfigured
+            ? $"未配置（环境变量 {variable} 与用户配置均为空）"
+            : $"已配置（来源：{source.ToDisplayName()}）";
+
+        Console.WriteLine($"[providers] {key}：{state}");
     }
 
     private static async Task<bool> ProbeHttpsAsync(HttpClient http, string stage, string url)

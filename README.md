@@ -32,9 +32,9 @@
 | 运行时 / 语言 | .NET 10 LTS（C#） | .NET 8 已于 2026-11-10 结束支持；.NET 10 支持至 2028-11，Windows 音频互操作成熟，Core 可跨平台编译 |
 | UI | Avalonia 12 + CommunityToolkit.Mvvm | 跨平台 XAML，官方推荐 .NET 10；后续可复用同一套 ViewModel 面向移动端 |
 | 音频采集 / 播放 | NAudio 3.x（WASAPI Loopback / Capture / WasapiOut） | 系统混音与麦克风采集的标准方案；二期进程抓取走 `AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK`；M0 已用 3.3.0 验证环回采集 |
-| ASR | 火山引擎豆包流式 ASR 2.0（备选阿里云 Fun-ASR realtime） | 云端流式、中文口语成熟；单价与备选见 [模型与供应商](docs/模型与供应商.md) §2 |
+| ASR | 阿里云百炼 Fun-ASR realtime（备选腾讯云实时语音识别大模型 2.0） | 个人实名可开通、双向流式；与翻译/TTS 同云，MVP 收敛到一套 Key；火山因仅企业可开通已移出（D-12） |
 | 翻译 | 阿里云百炼 qwen-mt-flash（降级通用 MT API） | 段级整段返回即首包，成本可忽略 |
-| TTS | 阿里云百炼 qwen3-tts-flash-realtime（备选腾讯云 / 火山） | 实时流式，1 元/万字符，中英同音色 |
+| TTS | 阿里云百炼 qwen3-tts-flash-realtime（备选腾讯云） | 实时流式，1 元/万字符，中英同音色 |
 
 以上已由决策记录 D-08～D-11 确认，尚未接入实测；依据见 [总架构设计](docs/总架构设计.md) §5 与 [模型与供应商](docs/模型与供应商.md)。
 
@@ -66,7 +66,7 @@
 
 ## 当前状态
 
-**M0 地基**：解决方案骨架可编译，Core 单元测试通过；WASAPI 环回采集与三家能力端点连通性已在本机验证。功能代码尚未开始（无采集管线、无供应商客户端）。验证数字与未覆盖项见 [2026-W51 实施记录](docs/实施记录/2026-W51.md)。
+**M0 地基**：解决方案骨架可编译，Core 单元测试通过；WASAPI 环回采集与三家能力端点连通性已在本机验证。配置子系统已落地（`appsettings.json` + 用户配置 + 环境变量，`--verify-config` 可核对密钥来源），但功能代码尚未开始（无采集管线、无供应商客户端）。验证数字与未覆盖项见 [2026-W51 实施记录](docs/实施记录/2026-W51.md)。
 
 进度与里程碑见 [roadmap](docs/roadmap.md)。
 
@@ -102,9 +102,10 @@ dotnet build src/VoiceTranslator.Desktop/VoiceTranslator.Desktop.csproj -c Relea
 验证入口（不启动 UI）：
 
 ```powershell
+dotnet run --project src/VoiceTranslator.Desktop -c Release -- --verify-config
 dotnet run --project src/VoiceTranslator.Desktop -c Release -- --verify-loopback 5
 dotnet run --project src/VoiceTranslator.Desktop -c Release -- --verify-providers
 dotnet run --project src/VoiceTranslator.Desktop -c Release -- --verify-all 5
 ```
 
-`--verify-providers` 只验证端点可达性；配置 `VT_ASR_API_KEY`、`VT_MT_API_KEY`、`VT_TTS_API_KEY` 后才能做鉴权调用。不带参数运行时启动 Avalonia 主窗口。
+`--verify-config` 只报告每家密钥「是否配置」与「来自哪一层」，不回显密钥值。密钥读取优先级为**用户配置 > 环境变量 > 仓库 `appsettings.json` > 内置默认**：真实值放 `%APPDATA%\VoiceTranslator\appsettings.Local.json`，或用环境变量 `VT_ASR_API_KEY`、`VT_MT_API_KEY`、`VT_TTS_API_KEY` 兜底。`--verify-providers` 只验证端点可达性，配置密钥后才能做鉴权调用。不带参数运行时启动 Avalonia 主窗口。
