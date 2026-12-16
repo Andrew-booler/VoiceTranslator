@@ -188,8 +188,11 @@ public sealed class SegmentPipeline
                 {
                     firstFrameTimeout.CancelAfter(Timeout.InfiniteTimeSpan);
                     segment.MarkSynthesisFirstFrame(_clock());
+                    // SL 终点是「首帧送入输出设备」：先交给播放回调（入队/重采样），再打点。
+                    await onAudioFrame(frame, cancellationToken);
                     segment.Advance(SegmentState.Playing, _clock());
                     playing = true;
+                    continue;
                 }
 
                 await onAudioFrame(frame, cancellationToken);

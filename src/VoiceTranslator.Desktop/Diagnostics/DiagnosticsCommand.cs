@@ -13,6 +13,7 @@ internal static class DiagnosticsCommand
             "--verify-live" => LiveProbe.RunAsync(configuration.Configuration).GetAwaiter().GetResult(),
             "--verify-e2e" => E2eCheck.RunAsync(configuration.Configuration, args).GetAwaiter().GetResult(),
             "--verify-asr-timeline" => AsrTimelineCheck.RunAsync(configuration.Configuration).GetAwaiter().GetResult(),
+            "--verify-provider-timing" => ProviderTimingCheck.RunAsync(configuration.Configuration).GetAwaiter().GetResult(),
             "--verify-loopback" => LoopbackCheck.Run(ParseSeconds(args)),
             "--verify-providers" => ProviderConnectivityCheck.RunAsync(configuration.Configuration).GetAwaiter().GetResult(),
             "--verify-all" => RunAll(args, configuration),
@@ -43,6 +44,7 @@ internal static class DiagnosticsCommand
         Console.WriteLine("  VoiceTranslator.Desktop --verify-live            用已配置密钥做最小真实调用（翻译/合成/识别）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-e2e [wav] [zh|en] [--segments N] 单段/多段闭环：识别→翻译→合成→播放（会真实调用并出声）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-asr-timeline     ASR 终结延迟归因：多条件对比 sentence_end 与 task-finished 时刻");
+        Console.WriteLine("  VoiceTranslator.Desktop --verify-provider-timing  翻译/合成计时口径复核：冷热连接、首帧、本地入队拆分");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-loopback [秒数]   验证 WASAPI 环回采集（默认 5 秒）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-providers        验证 ASR / 翻译 / TTS 端点可达性");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-all [秒数]       依次执行以上三项");

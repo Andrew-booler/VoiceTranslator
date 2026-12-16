@@ -107,6 +107,7 @@ dotnet run --project src/VoiceTranslator.Desktop -c Release -- --verify-live
 dotnet run --project src/VoiceTranslator.Desktop -c Release -- --verify-e2e
 dotnet run --project src/VoiceTranslator.Desktop -c Release -- --verify-e2e .\sample.wav zh --segments 2
 dotnet run --project src/VoiceTranslator.Desktop -c Release -- --verify-asr-timeline
+dotnet run --project src/VoiceTranslator.Desktop -c Release -- --verify-provider-timing
 dotnet run --project src/VoiceTranslator.Desktop -c Release -- --verify-loopback 5
 dotnet run --project src/VoiceTranslator.Desktop -c Release -- --verify-providers
 dotnet run --project src/VoiceTranslator.Desktop -c Release -- --verify-all 5
