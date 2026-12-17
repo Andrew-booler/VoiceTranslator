@@ -442,9 +442,13 @@ public partial class MainWindowViewModel : ObservableObject
             FailureMessage = snapshot.Failure is { } failure ? ProviderErrorText.Describe(failure) : null,
             Pauses = snapshot.Pauses,
             NoAudioInput = running && snapshot.Elapsed > TimeSpan.FromSeconds(3) && snapshot.CaptureCallbacks == 0,
+            // 有回调但连续 5 秒无有效信号：系统静音/音源没出声时也能提示，避免误判为正常（FR-105）。
+            SilentInputFor = running && snapshot.CaptureCallbacks > 0 && snapshot.SilentFor > TimeSpan.FromSeconds(5)
+                ? snapshot.SilentFor
+                : null,
         };
 
-        SetAlert(SessionHealthText.Alert(health) ?? _startupAlert);
+        SetAlert(SessionHealthText.Alert(health) ?? snapshot.CaptureRecoveryHint ?? _startupAlert);
     }
 
     private string BuildStatusBar(VoiceSessionSnapshot? snapshot, bool running)
@@ -482,6 +486,8 @@ public partial class MainWindowViewModel : ObservableObject
             + $"｜音量 {Volume * 100:F0}%{(Mute ? "（静音）" : string.Empty)}{ChannelBiasText}｜最近 SL：{latency}"
             + $"\n计数：提交 {snapshot.SubmittedSegments} / 在飞 {snapshot.PendingSegments} / 回声命中 {snapshot.EchoSuppressedCount}"
             + $" / 积压丢弃 {snapshot.BacklogDrops} / 阶段暂停丢弃 {snapshot.StagePausedDrops} / 通道未提交丢弃 {snapshot.UnsubmittedDropped}"
+            + (snapshot.CaptureRecoveries > 0 ? $" / 设备重建 {snapshot.CaptureRecoveries}" : string.Empty)
+            + (snapshot.SilentFor > TimeSpan.FromSeconds(5) ? $" / 连续静音 {snapshot.SilentFor.TotalSeconds:F0}s" : string.Empty)
             + failureLine;
     }
 

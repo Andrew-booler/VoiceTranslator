@@ -16,6 +16,12 @@ public sealed record SessionHealth
 
     /// <summary>会话运行中但长时间没有采集回调或设备字节（FR-105）。</summary>
     public bool NoAudioInput { get; init; }
+
+    /// <summary>
+    /// 有采集回调但连续多久没有有效信号（FR-105）：系统静音、音源没有出声或音量过低时设置；
+    /// 为 null 表示信号正常或仍在阈值内。
+    /// </summary>
+    public TimeSpan? SilentInputFor { get; init; }
 }
 
 /// <summary>把 <see cref="SessionHealth"/> 折成可读的告警文案；无需提示时返回 null。</summary>
@@ -42,6 +48,10 @@ public static class SessionHealthText
         if (health.NoAudioInput)
         {
             parts.Add("未检测到有效音频输入（FR-105）：请检查设备是否被占用、系统是否静音，或音源是否选对。");
+        }
+        else if (health.SilentInputFor is { } silent && silent.TotalSeconds >= 1)
+        {
+            parts.Add($"有采集回调但已连续 {silent.TotalSeconds:F0}s 没有声音（FR-105）：系统可能静音、音量过低，或音源当前没有出声。");
         }
 
         return parts.Count == 0 ? null : string.Join("\n", parts);

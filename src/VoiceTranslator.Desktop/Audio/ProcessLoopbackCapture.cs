@@ -26,6 +26,9 @@ internal interface ISpeechCapture : IDisposable
     /// <summary>系统混音音源时输出端点是否静音；麦克风与指定应用音源返回 null。</summary>
     bool? SystemMuted { get; }
 
+    /// <summary>距最近一次检测到有效信号的时长（FR-105），用于「有回调但长时间静音」判定。</summary>
+    TimeSpan SilentFor { get; }
+
     void Start();
 
     void Stop();
@@ -69,6 +72,9 @@ internal sealed class ProcessLoopbackCapture : ISpeechCapture
     private Exception? _activationError;
     private long _callbacks;
     private long _deviceBytes;
+    private long _lastSignalTicks;
+    private long _startedTicks;
+    private const float SignalThreshold = 0.002f;
     private Exception? _error;
     private volatile bool _running;
     private bool _disposed;
@@ -124,6 +130,16 @@ internal sealed class ProcessLoopbackCapture : ISpeechCapture
 
     /// <summary>进程环回没有可查询的输出端点，恒为 null（FR-105 的静音提示不适用）。</summary>
     public bool? SystemMuted => null;
+
+    /// <summary>距最近一次检测到有效信号的时长（FR-105）：静音帧（SILENT 标志）不计入信号。</summary>
+    public TimeSpan SilentFor
+    {
+        get
+        {
+            var since = Math.Max(Interlocked.Read(ref _lastSignalTicks), Interlocked.Read(ref _startedTicks));
+            return TimeSpan.FromMilliseconds(Math.Max(0, Environment.TickCount64 - since));
+        }
+    }
 
     public void Start()
     {
@@ -309,6 +325,10 @@ internal sealed class ProcessLoopbackCapture : ISpeechCapture
                 return;
             }
 
+            var now = Environment.TickCount64;
+            Interlocked.Exchange(ref _startedTicks, now);
+            Interlocked.Exchange(ref _lastSignalTicks, now);
+
             var hr = _audioClient.Start();
             if (hr < 0)
             {
@@ -397,6 +417,11 @@ internal sealed class ProcessLoopbackCapture : ISpeechCapture
 
                         Interlocked.Increment(ref _callbacks);
                         Interlocked.Add(ref _deviceBytes, bytes);
+                        if ((flags & FramesFlagSilent) == 0 && Peak(payload) > SignalThreshold)
+                        {
+                            Interlocked.Exchange(ref _lastSignalTicks, Environment.TickCount64);
+                        }
+
                         Push(payload);
                     }
                 }
@@ -414,8 +439,23 @@ internal sealed class ProcessLoopbackCapture : ISpeechCapture
         }
     }
 
-    private void Push(byte[] payload)
+    /// <summary>16bit 立体声样本的峰值（每 8 个样本取一个），用于 FR-105 判定。</summary>
+    private static float Peak(byte[] payload)
     {
+        var peak = 0f;
+        for (var offset = 0; offset + 2 <= payload.Length; offset += 16)
+        {
+            var value = Math.Abs(BitConverter.ToInt16(payload, offset) / 32768f);
+            if (value > peak)
+            {
+                peak = value;
+            }
+        }
+
+        return peak;
+    }
+
+    private void Push(byte[] payload)    {
         try
         {
             _converter.Push(payload, _buffer);

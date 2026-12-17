@@ -180,24 +180,59 @@ internal sealed class WasapiPcmPlayer : IDisposable, IPlaybackSink, IAudioOutput
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
 
-            if (_session is null)
+            try
             {
-                _session = OpenSessionLocked();
-                _reopenCount++;
+                WriteLocked(pcm);
             }
-
-            var session = _session;
-            var converted = PcmConverter.ToDeviceFormat(pcm, session.MixFormat, _mute ? 0 : _volume, _bias);
-            session.Buffer.AddSamples(converted, 0, converted.Length);
-
-            if (!session.Started)
+            catch (Exception) when (!_disposed)
             {
-                session.Player.Play();
-                session.Started = true;
+                // 默认设备被拔掉/切换后写入会失败：释放旧会话，按新默认设备重建一次再试。
+                ReleaseSessionLocked();
+                try
+                {
+                    WriteLocked(pcm);
+                }
+                catch (Exception)
+                {
+                    // 设备仍未就绪：丢弃本帧，下次写入再试，不中断会话（R-04）。
+                }
             }
-
-            _lastWriteTicks = Environment.TickCount64;
         }
+    }
+
+    /// <summary>默认输出设备变化后释放设备，下一次写入按新默认设备重建（R-04）。</summary>
+    public void ResetDevice()
+    {
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            ReleaseSessionLocked();
+        }
+    }
+
+    private void WriteLocked(ReadOnlySpan<byte> pcm)
+    {
+        if (_session is null)
+        {
+            _session = OpenSessionLocked();
+            _reopenCount++;
+        }
+
+        var session = _session;
+        var converted = PcmConverter.ToDeviceFormat(pcm, session.MixFormat, _mute ? 0 : _volume, _bias);
+        session.Buffer.AddSamples(converted, 0, converted.Length);
+
+        if (!session.Started)
+        {
+            session.Player.Play();
+            session.Started = true;
+        }
+
+        _lastWriteTicks = Environment.TickCount64;
     }
 
     public bool IsDrained

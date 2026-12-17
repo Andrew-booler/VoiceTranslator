@@ -28,6 +28,9 @@ internal sealed class WasapiSpeechCapture : ISpeechCapture
     private readonly PcmRingBuffer _buffer;
     private long _callbacks;
     private long _deviceBytes;
+    private long _lastSignalTicks;
+    private long _startedTicks;
+    private const float SignalThreshold = 0.002f;
     private Exception? _error;
     private bool _started;
 
@@ -86,6 +89,16 @@ internal sealed class WasapiSpeechCapture : ISpeechCapture
     /// <summary>采集停止时的异常；正常停止为 null。</summary>
     public Exception? Error => _error;
 
+    /// <summary>距最近一次检测到有效信号的时长（FR-105）；采集未启动时从启动时刻算起。</summary>
+    public TimeSpan SilentFor
+    {
+        get
+        {
+            var since = Math.Max(Interlocked.Read(ref _lastSignalTicks), Interlocked.Read(ref _startedTicks));
+            return TimeSpan.FromMilliseconds(Math.Max(0, Environment.TickCount64 - since));
+        }
+    }
+
     /// <summary>
     /// 系统混音音源时输出端点是否静音（FR-105 兜底提示用）；麦克风或读取失败返回 null。
     /// 环回采集在端点静音时是否仍有回调/音频，由 <c>--verify-mute</c> 取证，不能只凭本属性推断。
@@ -113,6 +126,9 @@ internal sealed class WasapiSpeechCapture : ISpeechCapture
             return;
         }
 
+        var now = Environment.TickCount64;
+        Interlocked.Exchange(ref _lastSignalTicks, now);
+        Interlocked.Exchange(ref _startedTicks, now);
         _recorder.StartRecording();
         _started = true;
     }
@@ -146,6 +162,11 @@ internal sealed class WasapiSpeechCapture : ISpeechCapture
             return;
         }
 
+        if (Peak(buffer) > SignalThreshold)
+        {
+            Interlocked.Exchange(ref _lastSignalTicks, Environment.TickCount64);
+        }
+
         try
         {
             _converter.Push(buffer, _buffer);
@@ -155,6 +176,32 @@ internal sealed class WasapiSpeechCapture : ISpeechCapture
             // 采集回调里不能让异常逃逸（会终止 WASAPI 线程），只记录首个错误。
             Interlocked.CompareExchange(ref _error, ex, null);
         }
+    }
+
+    /// <summary>设备格式样本的峰值（每 8 个样本取一个，够用且便宜），用于 FR-105 的「有回调但长时间静音」判定。</summary>
+    private float Peak(ReadOnlySpan<byte> buffer)
+    {
+        var isFloat = DeviceFormat.Encoding == WaveFormatEncoding.IeeeFloat
+                      || (DeviceFormat.Encoding == WaveFormatEncoding.Extensible && DeviceFormat.BitsPerSample == 32);
+        var bytesPerSample = DeviceFormat.BitsPerSample / 8;
+        if (bytesPerSample <= 0)
+        {
+            return 0;
+        }
+
+        var peak = 0f;
+        for (var offset = 0; offset + bytesPerSample <= buffer.Length; offset += bytesPerSample * 8)
+        {
+            var value = isFloat && bytesPerSample == 4
+                ? Math.Abs(BitConverter.ToSingle(buffer.Slice(offset)))
+                : Math.Abs(BitConverter.ToInt16(buffer.Slice(offset)) / 32768f);
+            if (value > peak)
+            {
+                peak = value;
+            }
+        }
+
+        return peak;
     }
 
     private MMDevice ResolveDevice(AudioInputSource source, string? deviceName)

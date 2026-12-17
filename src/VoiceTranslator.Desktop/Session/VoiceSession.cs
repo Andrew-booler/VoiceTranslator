@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using NAudio.CoreAudioApi;
 using VoiceTranslator.Core.Audio;
 using VoiceTranslator.Core.Configuration;
 using VoiceTranslator.Core.Pipeline;
@@ -17,6 +18,15 @@ internal sealed record VoiceSessionSnapshot
     public string InputSource { get; init; } = string.Empty;
 
     public string CaptureDevice { get; init; } = string.Empty;
+
+    /// <summary>距最近一次检测到有效信号的时长（FR-105）：有回调但长期为静音时用于告警。</summary>
+    public TimeSpan SilentFor { get; init; }
+
+    /// <summary>采集设备失效后自动重建成功的次数（拔耳机/切蓝牙后的自愈能力）。</summary>
+    public int CaptureRecoveries { get; init; }
+
+    /// <summary>正在重建采集设备时的可读提示；无需提示为 null。</summary>
+    public string? CaptureRecoveryHint { get; init; }
 
     public string OutputDevice { get; init; } = string.Empty;
 
@@ -108,6 +118,11 @@ internal sealed class VoiceSession : IAsyncDisposable
     private readonly AutoResetEvent _segmentReady = new(false);
 
     private ISpeechCapture? _capture;
+    private Task? _deviceWatchTask;
+    private int _captureRecoveries;
+    private string? _captureRecoveryHint;
+    private volatile bool _captureRestartRequested;
+    private string? _lastDefaultRenderDeviceId;
     private SystemAudioDucker? _ducker;    private CaptureSegmentFeed? _feed;
     private WasapiPcmPlayer? _player;
     private PlaybackQueue? _queue;
@@ -215,12 +230,7 @@ internal sealed class VoiceSession : IAsyncDisposable
         ISpeechCapture? capture = null;
         try
         {
-            capture = source == AudioInputSource.Application
-                ? CreateApplicationCapture(audio)
-                : new WasapiSpeechCapture(
-                source,
-                string.IsNullOrWhiteSpace(audio.Input.Device) ? null : audio.Input.Device,
-                TimeSpan.FromSeconds(audio.Capture.BufferSeconds));
+            capture = CreateCapture(audio);
             _capture = capture;
 
             // 输出设备目前只支持系统默认设备（audio.output.device 的显式选择尚未实现，见音频链路 §8）。
@@ -253,6 +263,9 @@ internal sealed class VoiceSession : IAsyncDisposable
             var token = _stop.Token;
 
             capture.Start();
+
+            // 设备热插拔/默认设备切换：监视默认输出设备，变化后重置播放设备并重建采集（R-04）。
+            _deviceWatchTask = Task.Run(() => WatchDefaultDevice(token));
 
             // 采集启动后再建切句装配：段的时间原点与会话时钟、采集流起点对齐。
             _feed = new CaptureSegmentFeed(capture.Buffer, audio.Vad.ToVadOptions(), () => _clock.Elapsed, _language);
@@ -406,6 +419,111 @@ internal sealed class VoiceSession : IAsyncDisposable
         return new ProcessLoopbackCapture(processId, name, TimeSpan.FromSeconds(audio.Capture.BufferSeconds));
     }
 
+    /// <summary>按当前配置创建采集源：启动与设备失效后的自动重建共用（R-04）。</summary>
+    private static ISpeechCapture CreateCapture(AudioConfiguration audio)
+    {
+        var device = string.IsNullOrWhiteSpace(audio.Input.Device) ? null : audio.Input.Device;
+        var duration = TimeSpan.FromSeconds(audio.Capture.BufferSeconds);
+
+        return audio.Input.Source.ToLowerInvariant() switch
+        {
+            "app" => CreateApplicationCapture(audio),
+            "microphone" => new WasapiSpeechCapture(AudioInputSource.Microphone, device, duration),
+            _ => new WasapiSpeechCapture(AudioInputSource.SystemMix, device, duration),
+        };
+    }
+
+    /// <summary>
+    /// 采集设备失效或默认设备切换后按 1s / 2s / 5s 退避重建采集；成功则替换并继续会话，
+    /// 三次都失败才把错误交给会话层（R-04、FR-105 的提示由快照里的 recoveryHint 承担）。
+    /// </summary>
+    private bool TryReplaceCapture(ref ISpeechCapture capture, string reason, CancellationToken token)
+    {
+        var delays = new[]
+        {
+            TimeSpan.FromSeconds(1),
+            TimeSpan.FromSeconds(2),
+            TimeSpan.FromSeconds(5),
+        };
+
+        for (var attempt = 0; attempt < delays.Length; attempt++)
+        {
+            if (token.IsCancellationRequested)
+            {
+                return false;
+            }
+
+            _captureRecoveryHint = $"{reason}，{delays[attempt].TotalSeconds:F0}s 后第 {attempt + 1} 次重建采集…";
+            if (token.WaitHandle.WaitOne(delays[attempt]))
+            {
+                return false;
+            }
+
+            try
+            {
+                var replacement = CreateCapture(_configuration.Audio);
+                replacement.Start();
+                var previous = capture;
+                capture = replacement;
+                _capture = replacement;
+                previous.Dispose();
+                Interlocked.Increment(ref _captureRecoveries);
+                _captureRecoveryHint = null;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                reason = $"采集设备重建失败（{ex.Message}）";
+            }
+        }
+
+        _captureRecoveryHint = $"{reason}：已放弃自动重建，请检查设备后重新开始会话。";
+        return false;
+    }
+
+    /// <summary>每 2 秒比较默认输出设备；变化后重置播放设备并请求重建采集（拔耳机/切蓝牙）。</summary>
+    private void WatchDefaultDevice(CancellationToken token)
+    {
+        try
+        {
+            using var enumerator = new MMDeviceEnumerator();
+            while (!token.IsCancellationRequested)
+            {
+                if (token.WaitHandle.WaitOne(TimeSpan.FromSeconds(2)))
+                {
+                    return;
+                }
+
+                // 指定应用音源不跟随系统默认设备。
+                if (string.Equals(_configuration.Audio.Input.Source, "app", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    using var device = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+                    var identity = device.ID;
+                    var previous = _lastDefaultRenderDeviceId;
+                    _lastDefaultRenderDeviceId = identity;
+                    if (previous is not null && !string.Equals(previous, identity, StringComparison.Ordinal))
+                    {
+                        _player?.ResetDevice();
+                        _captureRestartRequested = true;
+                    }
+                }
+                catch (Exception)
+                {
+                    // 设备切换过程中枚举可能短暂失败，下一轮再试。
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // 监视线程不能影响会话。
+        }
+    }
+
     /// <summary>采集线程：按 20ms 节拍从环形缓冲取定长帧喂 VAD，有新段才唤醒分发线程。</summary>
     private void CaptureLoop(CaptureSegmentFeed feed, ISpeechCapture capture, CancellationToken token)
     {
@@ -414,8 +532,25 @@ internal sealed class VoiceSession : IAsyncDisposable
 
         while (!token.IsCancellationRequested)
         {
+            if (_captureRestartRequested)
+            {
+                _captureRestartRequested = false;
+                if (TryReplaceCapture(ref capture, "默认输出设备已切换", token))
+                {
+                    nextTick = _clock.Elapsed;
+                }
+
+                continue;
+            }
+
             if (capture.Error is { } error)
             {
+                if (TryReplaceCapture(ref capture, $"采集设备失效（{error.Message}）", token))
+                {
+                    nextTick = _clock.Elapsed;
+                    continue;
+                }
+
                 RecordFailure(error);
                 return;
             }
@@ -492,6 +627,9 @@ internal sealed class VoiceSession : IAsyncDisposable
             OutputDevice = _player?.DeviceName ?? string.Empty,
             Elapsed = _clock.Elapsed,
             CaptureCallbacks = _capture?.CallbackCount ?? 0,
+            SilentFor = _capture?.SilentFor ?? TimeSpan.Zero,
+            CaptureRecoveries = Volatile.Read(ref _captureRecoveries),
+            CaptureRecoveryHint = Volatile.Read(ref _captureRecoveryHint),
             CaptureDeviceBytes = _capture?.DeviceBytes ?? 0,
             CaptureDroppedBytes = _capture?.Buffer.DroppedBytes ?? 0,
             FramesPumped = feed?.FramesPumped ?? 0,
