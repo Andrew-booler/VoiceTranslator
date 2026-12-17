@@ -28,6 +28,9 @@ coverage/
 *.coverage
 *.trx
 
+# 评测语料（体积大且部分有许可限制，不入库；确需入库时用 git add -f 单独强制添加）
+voiceData/
+
 # 工具与系统
 node_modules/
 __pycache__/
