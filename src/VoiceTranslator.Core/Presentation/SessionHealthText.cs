@@ -41,17 +41,17 @@ public static class SessionHealthText
         foreach (var pause in health.Pauses)
         {
             parts.Add(
-                $"{pause.Stage}阶段暂停（FR-507）：连续失败触发熔断，剩余 {Math.Max(0, pause.Remaining.TotalSeconds):F0}s，"
-                + "期间新段直接跳过，恢复后只处理新段；请检查网络、密钥或额度。");
+                $"{pause.Stage}连续失败，已暂停处理新内容，约 {Math.Max(0, pause.Remaining.TotalSeconds):F0}s 后自动恢复；"
+                + "恢复后只处理新内容。请检查网络、密钥或额度。");
         }
 
         if (health.NoAudioInput)
         {
-            parts.Add("未检测到有效音频输入（FR-105）：请检查设备是否被占用、系统是否静音，或音源是否选对。");
+            parts.Add("没有收到任何声音：请确认音源选对了、设备没被其它程序占用、系统没有静音。");
         }
         else if (health.SilentInputFor is { } silent && silent.TotalSeconds >= 1)
         {
-            parts.Add($"有采集回调但已连续 {silent.TotalSeconds:F0}s 没有声音（FR-105）：系统可能静音、音量过低，或音源当前没有出声。");
+            parts.Add($"已经 {silent.TotalSeconds:F0} 秒没听到有效声音：系统可能静音、音量太小，或当前音源没有在出声。");
         }
 
         return parts.Count == 0 ? null : string.Join("\n", parts);

@@ -47,10 +47,10 @@ public static class ProviderErrorText
 
     private static string? FromStatus(int status) => status switch
     {
-        401 or 403 => "鉴权失败：密钥无效或无权限，请检查配置后重试（FR-507）。",
-        429 => "供应商限流或额度受限：请稍后重试（FR-507）。",
-        >= 500 => "供应商服务异常：请稍后重试（FR-507）。",
-        >= 400 => $"请求被拒绝（HTTP {status}）：请检查模型/参数配置（FR-507）。",
+        401 or 403 => "鉴权失败：密钥无效或无权限，请检查配置后重试。",
+        429 => "供应商限流或额度受限：请稍后重试。",
+        >= 500 => "供应商服务异常：请稍后重试。",
+        >= 400 => $"请求被拒绝（HTTP {status}）：请检查模型/参数配置。",
         _ => null,
     };
 
@@ -58,17 +58,17 @@ public static class ProviderErrorText
     {
         if (ContainsAny(text, "HTTP 429", "throttl", "rate limit", "ratelimit", "quota", "额度", "限流"))
         {
-            return "供应商限流或额度受限：请稍后重试（FR-507）。";
+            return "供应商限流或额度受限：请稍后重试。";
         }
 
         if (ContainsAny(text, "HTTP 401", "HTTP 403", "unauthorized", "forbidden", "invalid api", "api key", "鉴权", "密钥"))
         {
-            return "鉴权失败：密钥无效或无权限，请检查配置后重试（FR-507）。";
+            return "鉴权失败：密钥无效或无权限，请检查配置后重试。";
         }
 
         if (ContainsAny(text, "HTTP 5", "internal server", "service unavailable", "bad gateway", "网关"))
         {
-            return "供应商服务异常：请稍后重试（FR-507）。";
+            return "供应商服务异常：请稍后重试。";
         }
 
         if (ContainsAny(text, "timeout", "timed out", "超时"))

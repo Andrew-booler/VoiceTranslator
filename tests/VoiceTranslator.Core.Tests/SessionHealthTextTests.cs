@@ -32,18 +32,19 @@ public sealed class SessionHealthTextTests
         });
 
         Assert.NotNull(alert);
-        Assert.Contains("翻译阶段暂停", alert, StringComparison.Ordinal);
+        Assert.Contains("翻译连续失败", alert, StringComparison.Ordinal);
         Assert.Contains("12s", alert, StringComparison.Ordinal);
-        Assert.Contains("FR-507", alert, StringComparison.Ordinal);
+        Assert.Contains("自动恢复", alert, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void No_Audio_Input_Reports_Fr105()
+    public void No_Audio_Input_Is_Explained_Without_Internal_Codes()
     {
         var alert = SessionHealthText.Alert(new SessionHealth { NoAudioInput = true });
 
         Assert.NotNull(alert);
-        Assert.Contains("FR-105", alert, StringComparison.Ordinal);
+        Assert.Contains("没有收到任何声音", alert, StringComparison.Ordinal);
         Assert.Contains("设备", alert, StringComparison.Ordinal);
+        Assert.DoesNotContain("FR-", alert, StringComparison.Ordinal);
     }
 }

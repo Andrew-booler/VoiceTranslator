@@ -127,6 +127,48 @@ public sealed class CaptureSegmentFeedTests
     }
 
     [Fact]
+    public void Flush_Emits_Open_Segment_With_Open_Duration()
+    {
+        // Q-14：说完最后一句立刻停止——Flush 把开口段补成段，并回传开口段的语音时长。
+        var buffer = BufferWith(Concat(Silence(200), Tone(600)));
+        var feed = new CaptureSegmentFeed(
+            buffer,
+            Options(endSilenceMs: 1000, firstEndSilenceMs: 1000),
+            clock: () => TimeSpan.Zero);
+
+        feed.Pump();
+        Assert.Equal(0, feed.SegmentsIngested);
+
+        var flush = feed.Flush();
+
+        Assert.Equal(TimeSpan.FromMilliseconds(600), flush.OpenSegment);
+        Assert.Equal(1, flush.EmittedSegments);
+        Assert.Equal(1, feed.SegmentsIngested);
+        Assert.True(feed.TryTake(out var segment, out var pcm));
+        Assert.Equal(TimeSpan.FromMilliseconds(800), segment!.PcmEnd);
+        Assert.False(pcm.IsEmpty);
+    }
+
+    [Fact]
+    public void Flush_Reports_Length_Of_Too_Short_Open_Segment_Without_Emitting()
+    {
+        var buffer = BufferWith(Concat(Silence(200), Tone(120)));
+        var feed = new CaptureSegmentFeed(
+            buffer,
+            Options(endSilenceMs: 1000, firstEndSilenceMs: 1000, minSpeechMs: 300),
+            clock: () => TimeSpan.Zero);
+
+        feed.Pump();
+        var flush = feed.Flush();
+
+        Assert.Equal(TimeSpan.FromMilliseconds(120), flush.OpenSegment);
+        Assert.Equal(0, flush.EmittedSegments);
+        Assert.Equal(0, feed.SegmentsIngested);
+        Assert.False(feed.TryTake(out _, out _));
+        Assert.Equal(1, feed.VadStats.ShortSegmentDrops);
+    }
+
+    [Fact]
     public void Segment_Ids_Are_Sequential_And_Use_Clock_Origin()
     {
         var buffer = BufferWith(Concat(

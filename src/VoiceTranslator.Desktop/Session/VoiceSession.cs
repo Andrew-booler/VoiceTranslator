@@ -60,6 +60,21 @@ internal sealed record VoiceSessionSnapshot
 
     public long UnsubmittedDropped { get; init; }
 
+    /// <summary>停止时 VAD 仍开口的那一段的语音时长（收尾前测得）；没有开口段为 0（Q-14）。</summary>
+    public TimeSpan StopOpenSegment { get; init; }
+
+    /// <summary>停止时开口段是否被补成了段（短于最短有效时长会丢弃，Q-14）。</summary>
+    public bool StopOpenSegmentFlushed { get; init; }
+
+    /// <summary>停止宽限上限（Q-14：约 1.5s 有界宽限）。</summary>
+    public TimeSpan StopGrace { get; init; }
+
+    /// <summary>本次停止实际等待的宽限时长（没有待完成段时为 0）。</summary>
+    public TimeSpan StopGraceElapsed { get; init; }
+
+    /// <summary>因会话停止而没跑完的段数（通道内 + 管线在飞 + 播放队列，Q-14 取证口径）。</summary>
+    public int StoppedDrops { get; init; }
+
     public IReadOnlyList<Segment> Segments { get; init; } = Array.Empty<Segment>();
 
     /// <summary>段的只读投影，界面轮询字幕与状态取用（避免直接读可变对象）。</summary>
@@ -101,14 +116,22 @@ internal sealed record VoiceSessionSnapshot
 ///   <see cref="SegmentDropReason.ChannelBacklog"/>，采集不阻塞。
 /// - **配置**：`audio.input.*` / `audio.capture.*` / `audio.vad.*` / `audio.output.*` / `audio.echo.*`
 ///   全部从这里进入生产路径；`audio.output.volume` / `mute` 仍可运行期修改（FR-403）。
-/// - **停止**（FR-501）：取消在飞请求、不等待优雅收尾；释放播放设备与采集设备、清空播放队列与段通道，
-///   并释放供应商客户端连接。一个实例只能启动一次，重新开始请新建会话。
+/// - **停止**（FR-501，按 Q-14 修订）：先停采集与分发并且不再产生新段，把环形缓冲剩余帧喂完、
+///   把 VAD 开口段 Flush 成段、把通道里已切出的段照常提交，再给 <see cref="StopGraceDuration"/>（1.5s）
+///   有界宽限等它们跑完；宽限期到（或没有待完成段）后取消在飞请求、释放播放与采集设备、清空播放队列，
+///   并释放供应商客户端连接。开口段时长、宽限用时与因停止丢掉的段数都写进会话快照，界面可见。
 ///
 /// 供应商客户端由调用方按配置创建并**交给本类托管生命周期**（合成客户端池大小即
 /// `providers.tts.concurrency`，见 docs/翻译流水线设计.md §2.2）。ITranslator 无连接需要释放。
 /// </summary>
 internal sealed class VoiceSession : IAsyncDisposable
 {
+    /// <summary>
+    /// 停止宽限上限（Q-14 方案 b）：停止时先把 VAD 开口段 Flush 成段，再最多等这么久让已切出与在飞的段跑完，
+    /// 超时后仍按 FR-501 立即释放设备与连接。取值同时计入会话快照，界面据此告诉用户等在哪里。
+    /// </summary>
+    public static TimeSpan StopGraceDuration { get; } = TimeSpan.FromSeconds(1.5);
+
     private readonly AppConfiguration _configuration;
     private readonly ISpeechRecognizer _recognizer;
     private readonly ITranslator _translator;
@@ -129,6 +152,7 @@ internal sealed class VoiceSession : IAsyncDisposable
     private SegmentScheduler? _scheduler;
     private PlaybackPump? _pump;
     private CancellationTokenSource? _stop;
+    private CancellationTokenSource? _intake;
     private Thread? _captureThread;
     private Thread? _dispatchThread;
     private Task? _pumpTask;
@@ -138,18 +162,21 @@ internal sealed class VoiceSession : IAsyncDisposable
     private bool _providersDisposed;
     private long _submitted;
     private long _unsubmittedDropped;
+    private TimeSpan _stopOpenSegment;
+    private bool _stopOpenSegmentFlushed;
+    private TimeSpan _stopGraceElapsed;
 
     /// <param name="configuration">已校验的配置快照；`audio.*` 与 `providers.tts.concurrency` 由调用方保证一致。</param>
     /// <param name="recognizer">识别客户端，会话停止时释放。</param>
     /// <param name="translator">翻译客户端（无连接释放）。</param>
     /// <param name="synthesizers">合成客户端池，池大小即合成并发上限（D-16）。</param>
-    /// <param name="language">源语言，默认中文（D-04；M3 由界面选择）。</param>
+    /// <param name="language">源语言，默认英文（英→中；2026-12-18 修订 D-04 的默认方向，界面可改）。</param>
     public VoiceSession(
         AppConfiguration configuration,
         ISpeechRecognizer recognizer,
         ITranslator translator,
         IReadOnlyList<ISpeechSynthesizer> synthesizers,
-        Language language = Language.Zh)
+        Language language = Language.En)
     {
         ArgumentNullException.ThrowIfNull(configuration);
         ArgumentNullException.ThrowIfNull(recognizer);
@@ -260,12 +287,16 @@ internal sealed class VoiceSession : IAsyncDisposable
                 speakTranslation: audio.Output.Speak);
 
             _stop = new CancellationTokenSource();
+            _intake = new CancellationTokenSource();
+
+            // 停止时先停采集/分发（_intake），播放泵（_stop）要活到宽限期结束，让在飞段还能出声并进入 Completed。
             var token = _stop.Token;
+            var intakeToken = _intake.Token;
 
             capture.Start();
 
             // 设备热插拔/默认设备切换：监视默认输出设备，变化后重置播放设备并重建采集（R-04）。
-            _deviceWatchTask = Task.Run(() => WatchDefaultDevice(token));
+            _deviceWatchTask = Task.Run(() => WatchDefaultDevice(intakeToken), intakeToken);
 
             // 采集启动后再建切句装配：段的时间原点与会话时钟、采集流起点对齐。
             _feed = new CaptureSegmentFeed(capture.Buffer, audio.Vad.ToVadOptions(), () => _clock.Elapsed, _language);
@@ -286,12 +317,12 @@ internal sealed class VoiceSession : IAsyncDisposable
                 clock: () => _clock.Elapsed);
             _pumpTask = _pump.RunAsync(token);
 
-            _captureThread = new Thread(() => CaptureLoop(_feed, capture, token))
+            _captureThread = new Thread(() => CaptureLoop(_feed, capture, intakeToken))
             {
                 IsBackground = true,
                 Name = "vt-capture-vad",
             };
-            _dispatchThread = new Thread(() => DispatchLoop(_feed, token))
+            _dispatchThread = new Thread(() => DispatchLoop(_feed, intakeToken))
             {
                 IsBackground = true,
                 Name = "vt-segment-dispatch",
@@ -305,9 +336,12 @@ internal sealed class VoiceSession : IAsyncDisposable
         catch
         {
             _stop?.Cancel();
+            _intake?.Cancel();
             _pumpTask?.Wait(TimeSpan.FromSeconds(2));
             _stop?.Dispose();
             _stop = null;
+            _intake?.Dispose();
+            _intake = null;
             _ducker?.Dispose();
             _ducker = null;
             _player?.Dispose();
@@ -335,7 +369,9 @@ internal sealed class VoiceSession : IAsyncDisposable
         }
 
         _running = false;
-        _stop!.Cancel();
+
+        // 第一步：只停采集与分发，不再产生新帧、新段；播放泵与管线先留着，让宽限期内的段还能跑完。
+        _intake!.Cancel();
         _segmentReady.Set();
 
         // 采集/分发线程在本线程内退出：先 stop 采集，再等待，避免 join 期间还在写通道。
@@ -346,21 +382,35 @@ internal sealed class VoiceSession : IAsyncDisposable
         var feed = _feed;
         if (feed is not null)
         {
-            // 通道中未提交的段随会话结束（FR-501）：不补处理、不产生阶段打点。
-            while (feed.TryTake(out var pending, out _))
-            {
-                if (pending is null || Segment.IsTerminal(pending.State))
-                {
-                    continue;
-                }
-
-                pending.Drop(
-                    SegmentDropReason.SessionStopped,
-                    _clock.Elapsed,
-                    "会话停止：该段尚在段通道中，未提交管线（FR-501）。");
-                Interlocked.Increment(ref _unsubmittedDropped);
-            }
+            // Q-14 方案 b：先把环形缓冲里剩下的整帧喂完，再把 VAD 开口段 Flush 成段，
+            // 然后让通道里已切出的段照常提交——「说完最后一句立刻点停止」不再必然丢句。
+            feed.Pump();
+            var flush = feed.Flush();
+            _stopOpenSegment = flush.OpenSegment;
+            _stopOpenSegmentFlushed = flush.EmittedSegments > 0;
+            SubmitRemainingSegments(feed);
         }
+
+        // 有界宽限：最多 StopGraceDuration，等已切出与在飞的段到达终态；超时后按 FR-501 强制收尾。
+        var scheduler = _scheduler;
+        if (scheduler is not null && _failure is null && scheduler.PendingCount > 0)
+        {
+            var graceStarted = _clock.Elapsed;
+            using var grace = new CancellationTokenSource(StopGraceDuration);
+            try
+            {
+                await scheduler.WaitForIdleAsync(grace.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // 宽限期到：剩余段由下面的 DisposeAsync 以 SessionStopped 收尾（FR-501）。
+            }
+
+            _stopGraceElapsed = _clock.Elapsed - graceStarted;
+        }
+
+        // 第二步：取消在飞请求与播放泵，释放设备与连接。
+        _stop!.Cancel();
 
         if (_pumpTask is not null)
         {
@@ -408,9 +458,40 @@ internal sealed class VoiceSession : IAsyncDisposable
         _pump = null;
         _stop.Dispose();
         _stop = null;
+        _intake?.Dispose();
+        _intake = null;
     }
 
     public async ValueTask DisposeAsync() => await StopAsync().ConfigureAwait(false);
+
+    /// <summary>
+    /// 停止时把段通道里已切出的段交给调度器（Q-14）：不再像旧口径那样直接丢弃，
+    /// 交给宽限期跑完；调度器已停止（异常路径）时仍按未提交丢弃计数。
+    /// </summary>
+    private void SubmitRemainingSegments(CaptureSegmentFeed feed)
+    {
+        while (feed.TryTake(out var segment, out var pcm))
+        {
+            if (segment is null || Segment.IsTerminal(segment.State))
+            {
+                continue;
+            }
+
+            try
+            {
+                _scheduler!.Submit(segment, pcm);
+                Interlocked.Increment(ref _submitted);
+            }
+            catch (InvalidOperationException)
+            {
+                segment.Drop(
+                    SegmentDropReason.SessionStopped,
+                    _clock.Elapsed,
+                    "会话停止：调度器已结束，该段未提交管线（FR-501）。");
+                Interlocked.Increment(ref _unsubmittedDropped);
+            }
+        }
+    }
 
     /// <summary>指定应用音源（FR-106）：按 audio.input.app 解析目标进程，打开进程树环回。</summary>
     private static ProcessLoopbackCapture CreateApplicationCapture(AudioConfiguration audio)
@@ -641,6 +722,11 @@ internal sealed class VoiceSession : IAsyncDisposable
             SubmittedSegments = Interlocked.Read(ref _submitted),
             PendingSegments = scheduler?.PendingCount ?? 0,
             UnsubmittedDropped = Interlocked.Read(ref _unsubmittedDropped),
+            StopOpenSegment = _stopOpenSegment,
+            StopOpenSegmentFlushed = _stopOpenSegmentFlushed,
+            StopGrace = StopGraceDuration,
+            StopGraceElapsed = _stopGraceElapsed,
+            StoppedDrops = segments.Count(segment => segment.DropReason == SegmentDropReason.SessionStopped),
             Segments = segments,
             SegmentSummaries = segments
                 .Select(segment => new SegmentSummary(
@@ -672,6 +758,7 @@ internal sealed class VoiceSession : IAsyncDisposable
     private void RecordFailure(Exception error)
     {
         Interlocked.CompareExchange(ref _failure, error, null);
+        _intake?.Cancel();
         _stop?.Cancel();
     }
 

@@ -25,9 +25,11 @@ public partial class MainWindowViewModel : ObservableObject
     private AppConfiguration _configuration;
     private VoiceSession? _session;
     private string? _startupAlert;
+    private string? _closeBlockedAlert;
     private DateTimeOffset _sessionStartedAt;
     private bool _sessionLogActive;
     private bool _sessionSpeak;
+    private bool _initialized;
 
     [ObservableProperty]
     private bool _isRunning;
@@ -60,7 +62,11 @@ public partial class MainWindowViewModel : ObservableObject
     private string _muteHintText = "系统静音：采集到的是静音，翻译暂时没有输出（会话仍在运行）。请取消系统静音，或打开字幕/会话记录查看已有内容。";
 
     [ObservableProperty]
-    private string _settingsHint = "音量/静音立即生效；其余设置保存后下次会话生效（FR-603）。字幕模式切换对之后到达的字幕立即生效。";
+    private string _settingsHint = "音量与静音立即生效；其余设置点「保存设置」后，下次开始会话生效。字幕模式切换对之后到达的字幕立即生效。";
+
+    /// <summary>设置是否有未保存的更改（界面常驻提示，避免以为改完就生效）。</summary>
+    [ObservableProperty]
+    private bool _hasUnsavedChanges;
 
     [ObservableProperty]
     private ChoiceOption _inputSourceOption = new("system", "系统混音（WASAPI Loopback）");
@@ -82,7 +88,7 @@ public partial class MainWindowViewModel : ObservableObject
     private ChoiceOption _channelBiasOption = new("off", "不偏置（左右相同）");
 
     [ObservableProperty]
-    private ChoiceOption _languageOption = new("zh", "中 → 英");
+    private ChoiceOption _languageOption = new("en", "把外语翻成中文（英 → 中）");
 
     [ObservableProperty]
     private ChoiceOption _subtitleModeOption = new("translation", "仅译文");
@@ -97,7 +103,21 @@ public partial class MainWindowViewModel : ObservableObject
     private bool _echoEnabled = true;
 
     [ObservableProperty]
-    private bool _speakOutput = true;
+    private bool _speakOutput;
+
+    /// <summary>停止后的本次会话小结（段数、停止时丢弃、开口段时长、记录路径）；运行中隐藏。</summary>
+    [ObservableProperty]
+    private string _sessionSummaryText = string.Empty;
+
+    [ObservableProperty]
+    private bool _hasSessionSummary;
+
+    /// <summary>字幕区空状态占位：没有字幕时告诉用户现在在等什么。</summary>
+    [ObservableProperty]
+    private string _subtitlePlaceholder = "还没有字幕：点「开始会话」开始监听。";
+
+    [ObservableProperty]
+    private bool _showSubtitlePlaceholder = true;
 
     [ObservableProperty]
     private bool _sessionLogEnabled = true;
@@ -140,8 +160,8 @@ public partial class MainWindowViewModel : ObservableObject
         };
         LanguageOptions = new[]
         {
-            new ChoiceOption("zh", "中 → 英"),
-            new ChoiceOption("en", "英 → 中"),
+            new ChoiceOption("en", "把外语翻成中文（英 → 中）"),
+            new ChoiceOption("zh", "把中文翻成外语（中 → 英）"),
         };
         SubtitleModeOptions = new[]
         {
@@ -176,6 +196,9 @@ public partial class MainWindowViewModel : ObservableObject
                 ? "配置告警：" + string.Join("；", configuration.Warnings)
                 : null;
         SetAlert(_startupAlert);
+
+        _initialized = true;
+        RefreshSubtitlePlaceholder();
     }
 
     public IReadOnlyList<ChoiceOption> InputSourceOptions { get; }
@@ -199,9 +222,61 @@ public partial class MainWindowViewModel : ObservableObject
     /// <summary>热键/托盘用：切换静音，运行中立即作用于播放器（FR-403、FR-503）。</summary>
     public void ToggleMute() => Mute = !Mute;
 
-    partial void OnVolumeChanged(double value) => _session?.SetOutputVolume(value);
+    partial void OnVolumeChanged(double value)
+    {
+        _session?.SetOutputVolume(value);
+        MarkSettingsChanged();
+    }
 
-    partial void OnMuteChanged(bool value) => _session?.SetOutputMute(value);
+    partial void OnMuteChanged(bool value)
+    {
+        _session?.SetOutputMute(value);
+        MarkSettingsChanged();
+    }
+
+    partial void OnInputSourceOptionChanged(ChoiceOption value) => MarkSettingsChanged();
+
+    partial void OnTargetAppChanged(string value) => MarkSettingsChanged();
+
+    partial void OnLanguageOptionChanged(ChoiceOption value) => MarkSettingsChanged();
+
+    partial void OnSubtitleModeOptionChanged(ChoiceOption value) => MarkSettingsChanged();
+
+    partial void OnEchoEnabledChanged(bool value) => MarkSettingsChanged();
+
+    partial void OnSpeakOutputChanged(bool value) => MarkSettingsChanged();
+
+    partial void OnDuckingOptionChanged(ChoiceOption value) => MarkSettingsChanged();
+
+    partial void OnChannelBiasOptionChanged(ChoiceOption value) => MarkSettingsChanged();
+
+    partial void OnSessionLogEnabledChanged(bool value) => MarkSettingsChanged();
+
+    partial void OnSpeechThresholdDbfsChanged(double value) => MarkSettingsChanged();
+
+    partial void OnEndSilenceMsChanged(double value) => MarkSettingsChanged();
+
+    /// <summary>设置改动即提示「未保存」：保存按钮常驻可点，避免以为改完就生效。</summary>
+    private void MarkSettingsChanged()
+    {
+        if (!_initialized)
+        {
+            return;
+        }
+
+        HasUnsavedChanges = true;
+        SettingsHint = "有未保存的更改：点「保存设置」后生效（音量与静音已即时生效）。";
+    }
+
+    /// <summary>字幕区空状态：运行时说明「正在监听」，空闲时说明如何开始。</summary>
+    private void RefreshSubtitlePlaceholder()
+    {
+        var empty = string.IsNullOrWhiteSpace(SubtitleText);
+        ShowSubtitlePlaceholder = empty;
+        SubtitlePlaceholder = IsRunning
+            ? "正在监听：听到一句话后，这里会出现译文。"
+            : "还没有字幕：点「开始会话」开始监听。";
+    }
 
     [RelayCommand]
     public async Task StartAsync()
@@ -237,11 +312,15 @@ public partial class MainWindowViewModel : ObservableObject
             _sessionLogActive = _configuration.Ui.SessionLog;
             _sessionSpeak = _configuration.Audio.Output.Speak;
             HasMuteHint = false;
+            HasSessionSummary = false;
+            SessionSummaryText = string.Empty;
+            _closeBlockedAlert = null;
             SetAlert(_startupAlert);
             IsRunning = true;
             CanStart = false;
             CanStop = true;
-            StatusText = "运行中";
+            StatusText = "正在监听…";
+            RefreshSubtitlePlaceholder();
             _pollTimer.Start();
             Poll();
         }
@@ -270,7 +349,7 @@ public partial class MainWindowViewModel : ObservableObject
         }
 
         CanStop = false;
-        StatusText = "停止中…";
+        StatusText = "停止中…（最多再等 1.5 秒把最后一句收尾）";
 
         var session = _session;
         if (session is not null)
@@ -281,7 +360,9 @@ public partial class MainWindowViewModel : ObservableObject
                 UpdateSubtitles(snapshot);
                 StatusBarText = BuildStatusBar(snapshot, running: false);
                 UpdateHealth(snapshot, running: false);
-                TryWriteSessionRecord(snapshot);
+                var recordPath = TryWriteSessionRecord(snapshot);
+                SessionSummaryText = BuildSessionSummary(snapshot, recordPath);
+                HasSessionSummary = true;
             }
         }
 
@@ -292,6 +373,40 @@ public partial class MainWindowViewModel : ObservableObject
         CanStop = false;
         HasMuteHint = false;
         StatusText = "已停止";
+        RefreshSubtitlePlaceholder();
+    }
+
+    /// <summary>运行中拦截关闭窗口：说清「关闭即退出」以及怎样安全退出（见 MainWindow 的关闭处理）。</summary>
+    public void NotifyExitWhileRunning()
+    {
+        // 存一份：300ms 的轮询会用健康度告警覆盖告警区，这里要让关闭提示持续可见直到下次开始会话。
+        _closeBlockedAlert = "会话正在运行：关闭窗口会直接退出程序，本次内容可能丢失，已先拦下这一次。"
+            + "请先点「停止会话」再关闭；若必须立刻退出，30 秒内再关闭一次即可强制退出。";
+        SetAlert(_closeBlockedAlert);
+    }
+
+    /// <summary>停止后的本次会话小结（Q-14）：段数、停止时丢段、最后一句是否补成段、记录路径。</summary>
+    private static string BuildSessionSummary(VoiceSessionSnapshot snapshot, string? recordPath)
+    {
+        var total = snapshot.SegmentSummaries.Count;
+        var translated = snapshot.SegmentSummaries.Count(segment => !string.IsNullOrWhiteSpace(segment.TranslatedText));
+        var parts = new List<string> { $"本次会话 {total} 段，{translated} 段出了译文" };
+
+        if (snapshot.StoppedDrops > 0)
+        {
+            parts.Add($"停止时还有 {snapshot.StoppedDrops} 段没跑完，已丢弃");
+        }
+
+        if (snapshot.StopOpenSegment > TimeSpan.Zero)
+        {
+            var seconds = snapshot.StopOpenSegment.TotalSeconds.ToString("F1");
+            parts.Add(snapshot.StopOpenSegmentFlushed
+                ? $"停止时刚说了一半的最后一句（{seconds}s）已补成段"
+                : $"停止时刚说了一半的最后一句只有 {seconds}s，未达到成段时长");
+        }
+
+        return string.Join("；", parts) + "。\n"
+            + (recordPath is not null ? $"会话记录已保存：{recordPath}" : "本次没有保存会话记录（可在设置里打开「停止时保存会话记录」）。");
     }
 
     /// <summary>枚举当前有音频会话的进程名，供「指定应用」下拉选择（FR-106）。</summary>
@@ -363,7 +478,8 @@ public partial class MainWindowViewModel : ObservableObject
         try
         {
             UserSettingsStore.Save(_loadResult.UserConfigurationPath, _configuration);
-            SettingsHint = $"已保存到 {_loadResult.UserConfigurationPath}，下次会话生效（FR-603）。";
+            HasUnsavedChanges = false;
+            SettingsHint = $"已保存，下次开始会话生效。配置文件：{_loadResult.UserConfigurationPath}";
             StatusBarText = BuildStatusBar(_session?.CaptureSnapshot(), IsRunning);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
@@ -424,6 +540,8 @@ public partial class MainWindowViewModel : ObservableObject
         {
             SubtitleText = string.Join("\n\n", _subtitleHistory.Lines);
         }
+
+        RefreshSubtitlePlaceholder();
     }
 
     /// <summary>状态栏里的声道偏置提示（off 时不显示；建议戴耳机便于分辨左右）。</summary>
@@ -441,35 +559,35 @@ public partial class MainWindowViewModel : ObservableObject
             // 只给可读摘要，不回显密钥（NFR-08）。
             FailureMessage = snapshot.Failure is { } failure ? ProviderErrorText.Describe(failure) : null,
             Pauses = snapshot.Pauses,
-            NoAudioInput = running && snapshot.Elapsed > TimeSpan.FromSeconds(3) && snapshot.CaptureCallbacks == 0,
-            // 有回调但连续 5 秒无有效信号：系统静音/音源没出声时也能提示，避免误判为正常（FR-105）。
-            SilentInputFor = running && snapshot.CaptureCallbacks > 0 && snapshot.SilentFor > TimeSpan.FromSeconds(5)
+            // 告警提前（2026-12-18）：没有回调 2 秒就提示；有回调但连续 3 秒无有效信号也提示，
+            // 系统静音/音源没出声时尽早告诉用户，别让他干等（FR-105）。
+            NoAudioInput = running && snapshot.Elapsed > TimeSpan.FromSeconds(2) && snapshot.CaptureCallbacks == 0,
+            SilentInputFor = running && snapshot.CaptureCallbacks > 0 && snapshot.SilentFor > TimeSpan.FromSeconds(3)
                 ? snapshot.SilentFor
                 : null,
         };
 
-        SetAlert(SessionHealthText.Alert(health) ?? snapshot.CaptureRecoveryHint ?? _startupAlert);
+        SetAlert(SessionHealthText.Alert(health) ?? snapshot.CaptureRecoveryHint ?? _closeBlockedAlert ?? _startupAlert);
     }
 
     private string BuildStatusBar(VoiceSessionSnapshot? snapshot, bool running)
     {
         var providers = _configuration.Providers;
         var keys = "密钥来源："
-            + $"ASR {providers.Asr.ApiKeySource.ToDisplayName()}｜"
-            + $"MT {providers.Mt.ApiKeySource.ToDisplayName()}｜"
-            + $"TTS {providers.Tts.ApiKeySource.ToDisplayName()}";
-        var speak = (running ? _sessionSpeak : _configuration.Audio.Output.Speak) ? "播报" : "不播报（仅字幕）";
+            + $"识别 {providers.Asr.ApiKeySource.ToDisplayName()}｜翻译 {providers.Mt.ApiKeySource.ToDisplayName()}｜"
+            + $"合成 {providers.Tts.ApiKeySource.ToDisplayName()}";
+        var speak = (running ? _sessionSpeak : SpeakOutput) ? "播报译文" : "只出字幕（不播报）";
 
         if (snapshot is null)
         {
-            return $"{keys}\n状态：空闲｜模式：{speak}｜音源：{InputSourceOption}｜语言：{LanguageOption}｜字幕：{SubtitleModeOption}"
+            return $"{keys}\n状态：空闲｜{LanguageOption}｜音源：{InputSourceOption}｜{speak}｜字幕：{SubtitleModeOption}"
                 + $"｜音量 {Volume * 100:F0}%{(Mute ? "（静音）" : string.Empty)}{ChannelBiasText}";
         }
 
         var latest = snapshot.SegmentSummaries.LastOrDefault(segment => segment.Latency is not null);
         var latency = latest?.Latency is { } value ? $"{value.TotalMilliseconds:F0}ms" : "无";
         var device = string.IsNullOrWhiteSpace(snapshot.CaptureDevice) ? "（启动中）" : snapshot.CaptureDevice;
-        var state = snapshot.Failure is not null ? "异常" : running ? "运行中" : "已停止";
+        var state = snapshot.Failure is not null ? "异常" : running ? "正在监听" : "已停止";
         var elapsed = running
             ? $"{snapshot.Elapsed.TotalSeconds:F0}s"
             : $"（时长 {snapshot.Elapsed.TotalSeconds:F0}s）";
@@ -481,13 +599,19 @@ public partial class MainWindowViewModel : ObservableObject
             ? string.Empty
             : $"\n最近失败：{Truncate(ProviderErrorText.DescribeDetail(lastFailure.DropDetail) ?? "未知失败", 80)}";
 
+        // 停止收尾（Q-14）：只在停止后的快照里出现，把「最后一句是否补上、丢了几段」直接摆在界面。
+        var stopTail = snapshot.StopOpenSegment > TimeSpan.Zero || snapshot.StoppedDrops > 0
+            ? $"｜停止收尾：最后一句 {snapshot.StopOpenSegment.TotalSeconds:F1}s"
+              + $"（{(snapshot.StopOpenSegmentFlushed ? "已补译" : "未成段")}）、丢弃 {snapshot.StoppedDrops} 段"
+            : string.Empty;
+
         return keys
-            + $"\n状态：{state} {elapsed}｜模式：{speak}｜音源：{snapshot.InputSource}｜采集设备：{device}"
-            + $"｜音量 {Volume * 100:F0}%{(Mute ? "（静音）" : string.Empty)}{ChannelBiasText}｜最近 SL：{latency}"
-            + $"\n计数：提交 {snapshot.SubmittedSegments} / 在飞 {snapshot.PendingSegments} / 回声命中 {snapshot.EchoSuppressedCount}"
-            + $" / 积压丢弃 {snapshot.BacklogDrops} / 阶段暂停丢弃 {snapshot.StagePausedDrops} / 通道未提交丢弃 {snapshot.UnsubmittedDropped}"
-            + (snapshot.CaptureRecoveries > 0 ? $" / 设备重建 {snapshot.CaptureRecoveries}" : string.Empty)
-            + (snapshot.SilentFor > TimeSpan.FromSeconds(5) ? $" / 连续静音 {snapshot.SilentFor.TotalSeconds:F0}s" : string.Empty)
+            + $"\n状态：{state} {elapsed}｜{speak}｜音源：{snapshot.InputSource}｜采集设备：{device}"
+            + $"｜音量 {Volume * 100:F0}%{(Mute ? "（静音）" : string.Empty)}{ChannelBiasText}｜最近延迟：{latency}{stopTail}"
+            + $"\n计数：已提交 {snapshot.SubmittedSegments} 段｜处理中 {snapshot.PendingSegments}｜回声过滤 {snapshot.EchoSuppressedCount}"
+            + $"｜积压丢弃 {snapshot.BacklogDrops}｜阶段暂停丢弃 {snapshot.StagePausedDrops}｜停止丢弃 {snapshot.StoppedDrops}"
+            + (snapshot.CaptureRecoveries > 0 ? $"｜设备重建 {snapshot.CaptureRecoveries} 次" : string.Empty)
+            + (snapshot.SilentFor > TimeSpan.FromSeconds(3) ? $"｜连续静音 {snapshot.SilentFor.TotalSeconds:F0}s" : string.Empty)
             + failureLine;
     }
 
@@ -521,16 +645,15 @@ public partial class MainWindowViewModel : ObservableObject
             missing.Add("合成");
         }
 
-        return $"密钥未齐备（{string.Join("、", missing)}）：请把密钥写入用户配置或设置环境变量后重启程序；"
-            + "可用 --verify-config 查看各密钥来源（FR-602）。";
+        return $"还缺这些密钥（{string.Join("、", missing)}）：把它们写进用户配置或设置环境变量后重启程序即可。";
     }
 
-    /// <summary>停止时按配置写会话记录（FR-506）：TSV，一行一段；关闭时不产生任何文件。</summary>
-    private void TryWriteSessionRecord(VoiceSessionSnapshot snapshot)
+    /// <summary>停止时按配置写会话记录（FR-506）：一行一段的文本文件；关闭时不产生任何文件。返回写入路径。</summary>
+    private string? TryWriteSessionRecord(VoiceSessionSnapshot snapshot)
     {
         if (!_sessionLogActive)
         {
-            return;
+            return null;
         }
 
         try
@@ -555,10 +678,12 @@ public partial class MainWindowViewModel : ObservableObject
             LastRecordPath = path;
             HasRecord = true;
             SettingsHint = $"会话记录已保存：{path}";
+            return path;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             SetAlert($"会话记录保存失败：{ex.Message}");
+            return null;
         }
     }
 
@@ -587,7 +712,7 @@ public partial class MainWindowViewModel : ObservableObject
             : SubtitleMode.TranslationOnly;
 
     private Language ResolveLanguage() =>
-        LanguageConfigurationExtensions.TryParse(LanguageOption.Value, out var language) ? language : Language.Zh;
+        LanguageConfigurationExtensions.TryParse(LanguageOption.Value, out var language) ? language : Language.En;
 
     private void SetAlert(string? text)
     {

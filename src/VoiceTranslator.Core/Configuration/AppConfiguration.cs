@@ -180,7 +180,9 @@ public sealed record AudioOutputConfiguration
 
     public const double DefaultVolume = 1.0;
     public const bool DefaultMute = false;
-    public const bool DefaultSpeak = true;
+
+    /// <summary>默认不播报（2026-12-18 用户定：先只出字幕，需要时在主界面打开「播报译文」）。</summary>
+    public const bool DefaultSpeak = false;
     public const int DefaultBacklogMaxAudioMs = 5000;
     public const int DefaultBacklogMaxSegments = 3;
 
@@ -195,7 +197,7 @@ public sealed record AudioOutputConfiguration
 
     /// <summary>
     /// 是否播报译文音频；false 即不播报模式（FR-407）：跳过 TTS 合成、不产生 TTS 费用与播放延迟，只输出字幕。
-    /// 默认播报（D-13），下次会话生效。
+    /// 默认不播报（2026-12-18 用户定，修订 D-17「播报默认开启」），下次会话生效。
     /// </summary>
     public bool Speak { get; init; } = DefaultSpeak;
 
@@ -319,14 +321,15 @@ public sealed record UiConfiguration
 {
     public const SubtitleMode DefaultSubtitles = SubtitleMode.TranslationOnly;
 
-    public const Language DefaultSourceLanguage = Language.Zh;
+    /// <summary>默认英→中（2026-12-18 用户定：把外语翻成中文是主场景），修订 D-04 的中→英默认。</summary>
+    public const Language DefaultSourceLanguage = Language.En;
 
     public const bool DefaultSessionLog = true;
 
     /// <summary>字幕显示模式，下次会话生效（FR-505）。</summary>
     public SubtitleMode Subtitles { get; init; } = DefaultSubtitles;
 
-    /// <summary>源语言，决定固定语言对（中→英 / 英→中）；下次会话生效（D-04）。</summary>
+    /// <summary>源语言，决定固定语言对（英→中 / 中→英），默认英→中；下次会话生效（D-04）。</summary>
     public Language SourceLanguage { get; init; } = DefaultSourceLanguage;
 
     /// <summary>是否在停止时保存会话记录（FR-506）；关闭后不产生记录文件。下次会话生效。</summary>

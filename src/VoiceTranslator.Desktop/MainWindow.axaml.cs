@@ -31,7 +31,34 @@ public partial class MainWindow : Window
     private bool _muteKeyDown;
     private bool _windowKeyDown;
 
+    /// <summary>托盘菜单「退出」是明确要退出，此时不再拦截关闭。</summary>
+    private bool _allowClose;
+
+    /// <summary>上次因会话在运行而拦下关闭的时刻；30 秒内再关闭一次即强制退出（Q：关闭即退出）。</summary>
+    private DateTimeOffset? _closeBlockedAt;
+
     public MainWindow() => AvaloniaXamlLoader.Load(this);
+
+    /// <summary>
+    /// 关闭即退出：会话运行时先拦一次并给出明确提示（隐藏窗口时用户看不到提示，所以托盘「退出」不拦），
+    /// 用户按提示先停止会话；若确实要立刻退出，30 秒内再关闭一次即可。
+    /// </summary>
+    protected override void OnClosing(WindowClosingEventArgs e)
+    {
+        if (!_allowClose && _viewModel is { IsRunning: true } viewModel)
+        {
+            var now = DateTimeOffset.Now;
+            if (_closeBlockedAt is not { } blocked || (now - blocked).TotalSeconds >= 30)
+            {
+                e.Cancel = true;
+                _closeBlockedAt = now;
+                viewModel.NotifyExitWhileRunning();
+                return;
+            }
+        }
+
+        base.OnClosing(e);
+    }
 
     protected override void OnOpened(EventArgs e)
     {
@@ -148,7 +175,12 @@ public partial class MainWindow : Window
 
         menu.Add(new NativeMenuItemSeparator());
         var exit = new NativeMenuItem("退出");
-        exit.Click += (_, _) => Close();
+        exit.Click += (_, _) =>
+        {
+            // 托盘里明确点「退出」= 真的要退出，不再走「会话运行中先拦一次」。
+            _allowClose = true;
+            Close();
+        };
         menu.Add(exit);
 
         _trayIcon = new TrayIcon

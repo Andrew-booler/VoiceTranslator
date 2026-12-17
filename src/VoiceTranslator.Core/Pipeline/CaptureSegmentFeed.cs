@@ -2,6 +2,11 @@ using VoiceTranslator.Core.Audio;
 
 namespace VoiceTranslator.Core.Pipeline;
 
+/// <summary>会话停止时 VAD 收尾的结果（Q-14）。</summary>
+/// <param name="OpenSegment">收尾前仍开口的那一段的语音时长（不含段尾静音）；没有开口段为 <see cref="TimeSpan.Zero"/>。</param>
+/// <param name="EmittedSegments">本次 Flush 写入通道的段数；0 表示开口段短于最短有效时长、不足成段。</param>
+public readonly record struct FeedFlush(TimeSpan OpenSegment, int EmittedSegments);
+
 /// <summary>
 /// 采集侧装配（docs/翻译流水线设计.md §4.1、docs/音频链路设计.md §3～§4）：
 /// 环形缓冲 → 20ms 定长帧 → VAD 切句 → 有界段通道。全程流式：每次只从环形缓冲取一帧（640 字节），
@@ -39,14 +44,14 @@ public sealed class CaptureSegmentFeed
     /// <param name="buffer">统一格式（16kHz / 单声道 / 16bit）的采集环形缓冲。</param>
     /// <param name="options">切句参数，默认 <see cref="VadOptions.Default"/>。</param>
     /// <param name="clock">会话单调时钟；为 null 时从构造时刻自行计时。段的时间戳以此刻为原点。</param>
-    /// <param name="sourceLanguage">段的源语言，默认中文（D-04）。</param>
+    /// <param name="sourceLanguage">段的源语言，默认英文（英→中，2026-12-18 修订的默认方向）。</param>
     /// <param name="channelCapacity">段通道容量，默认 4 段（§4.1）。</param>
     /// <param name="segmentIdPrefix">段 id 前缀，默认 <c>s</c>。</param>
     public CaptureSegmentFeed(
         PcmRingBuffer buffer,
         VadOptions? options = null,
         Func<TimeSpan>? clock = null,
-        Language sourceLanguage = Language.Zh,
+        Language sourceLanguage = Language.En,
         int channelCapacity = SegmentChannel.DefaultCapacity,
         string segmentIdPrefix = "s")
     {
@@ -125,6 +130,24 @@ public sealed class CaptureSegmentFeed
 
         Interlocked.Add(ref _framesPumped, frames);
 
+        return EmitReady();
+    }
+
+    /// <summary>
+    /// 会话停止时的收尾（Q-14）：把 VAD 里仍在开口的那一段按已采集到的内容 Flush 成段并写入通道，
+    /// 让「说完最后一句立刻点停止」不再必然丢句。返回收尾前开口段的语音时长与本次补出的段数。
+    /// 通道满时仍按 <see cref="SegmentDropReason.ChannelBacklog"/> 挤出最旧段，计数口径与 <see cref="Pump"/> 一致。
+    /// </summary>
+    public FeedFlush Flush()
+    {
+        var openSegment = _segmenter.Flush();
+        var emitted = EmitReady();
+        return new FeedFlush(openSegment, emitted);
+    }
+
+    /// <summary>把 VAD 已经切出的段写入通道，返回本次写入的段数（含因通道满被挤出的段）。</summary>
+    private int EmitReady()
+    {
         var emitted = 0;
         while (_segmenter.TryTakeSegment(out var speech))
         {

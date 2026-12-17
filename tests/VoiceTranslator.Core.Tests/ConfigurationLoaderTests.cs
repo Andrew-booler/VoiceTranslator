@@ -182,7 +182,7 @@ public sealed class ConfigurationLoaderTests : IDisposable
         Assert.Equal(3000, audio.Vad.SilenceGateHoldMs);
         Assert.Equal(1.0, audio.Output.Volume);
         Assert.False(audio.Output.Mute);
-        Assert.True(audio.Output.Speak);
+        Assert.False(audio.Output.Speak);
         Assert.Equal(5000, audio.Output.BacklogMaxAudioMs);
         Assert.Equal(3, audio.Output.BacklogMaxSegments);
         Assert.True(audio.Echo.Enabled);
@@ -299,7 +299,7 @@ public sealed class ConfigurationLoaderTests : IDisposable
         var ui = Load().Configuration.Ui;
 
         Assert.Equal(SubtitleMode.TranslationOnly, ui.Subtitles);
-        Assert.Equal(Language.Zh, ui.SourceLanguage);
+        Assert.Equal(Language.En, ui.SourceLanguage);
         Assert.True(ui.SessionLog);
     }
 
@@ -323,7 +323,7 @@ public sealed class ConfigurationLoaderTests : IDisposable
         var result = Load();
 
         Assert.Equal(SubtitleMode.TranslationOnly, result.Configuration.Ui.Subtitles);
-        Assert.Equal(Language.Zh, result.Configuration.Ui.SourceLanguage);
+        Assert.Equal(Language.En, result.Configuration.Ui.SourceLanguage);
         Assert.Contains(result.Warnings, warning => warning.Contains("ui.subtitles", StringComparison.Ordinal));
         Assert.Contains(result.Warnings, warning => warning.Contains("ui.sourceLanguage", StringComparison.Ordinal));
     }

@@ -14,7 +14,7 @@ public sealed class SilentInputHealthTests
         var alert = SessionHealthText.Alert(new SessionHealth { SilentInputFor = TimeSpan.FromSeconds(7) });
 
         Assert.NotNull(alert);
-        Assert.Contains("连续 7s 没有声音", alert);
+        Assert.Contains("已经 7 秒没听到有效声音", alert);
         Assert.Contains("系统可能静音", alert);
     }
 
@@ -28,8 +28,8 @@ public sealed class SilentInputHealthTests
         });
 
         Assert.NotNull(alert);
-        Assert.Contains("未检测到有效音频输入", alert);
-        Assert.DoesNotContain("连续 9s 没有声音", alert);
+        Assert.Contains("没有收到任何声音", alert);
+        Assert.DoesNotContain("已经 9 秒没听到有效声音", alert);
     }
 
     [Fact]

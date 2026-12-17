@@ -363,19 +363,28 @@ public static class ConfigurationLoader
             };
 
             var subtitles = UiConfiguration.DefaultSubtitles;
-            if (!SubtitleModeExtensions.TryParse(UiSubtitles, out subtitles))
+            if (!SubtitleModeExtensions.TryParse(UiSubtitles, out var parsedSubtitles))
             {
                 warnings.Add(
                     $"ui.subtitles 取值为 {UiSubtitles}，只支持 off / translation / bilingual，"
                     + $"已回退默认 {UiConfiguration.DefaultSubtitles.ToConfigurationValue()}。");
             }
+            else
+            {
+                subtitles = parsedSubtitles;
+            }
 
+            // 解析失败时不能用 TryParse 的 out 值（它总是回填 zh），否则「已回退默认」的提示与真实取值不一致。
             var sourceLanguage = UiConfiguration.DefaultSourceLanguage;
-            if (!LanguageConfigurationExtensions.TryParse(UiSourceLanguage, out sourceLanguage))
+            if (!LanguageConfigurationExtensions.TryParse(UiSourceLanguage, out var parsedLanguage))
             {
                 warnings.Add(
                     $"ui.sourceLanguage 取值为 {UiSourceLanguage}，只支持 zh / en，"
                     + $"已回退默认 {UiConfiguration.DefaultSourceLanguage.ToConfigurationValue()}。");
+            }
+            else
+            {
+                sourceLanguage = parsedLanguage;
             }
 
             return new AppConfiguration

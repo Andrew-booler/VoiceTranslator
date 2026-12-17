@@ -140,15 +140,22 @@ public sealed class VoiceActivitySegmenter
         return false;
     }
 
-    /// <summary>流结束时收尾：把仍在进行中的段按当前内容产出（短于最短有效时长则丢弃）。</summary>
-    public void Flush()
+    /// <summary>
+    /// 流结束时收尾：把仍在进行中的段按当前内容产出（短于最短有效时长则丢弃）。
+    /// 返回收尾前开口段的语音时长（不含段尾静音；没有开口段为 0），调用方据此判断「停止时最后一句有多长」
+    /// 以及它是否短到不足成段（Q-14：停止语义）。
+    /// </summary>
+    public TimeSpan Flush()
     {
+        var openSegment = _inSpeech ? ToTime(_speechBytes) : TimeSpan.Zero;
+
         if (_inSpeech)
         {
             EmitSegment(_segmentBytes, forced: false);
         }
 
         ResetToSilence();
+        return openSegment;
     }
 
     private void ProcessFrame(ReadOnlySpan<byte> frame)

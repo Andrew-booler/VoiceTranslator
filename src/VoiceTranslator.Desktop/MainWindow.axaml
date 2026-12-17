@@ -3,33 +3,71 @@
         xmlns:vm="using:VoiceTranslator.Desktop"
         x:Class="VoiceTranslator.Desktop.MainWindow"
         x:DataType="vm:MainWindowViewModel"
-        Title="VoiceTranslator"
-        Width="880"
-        Height="720"
-        MinWidth="680"
-        MinHeight="560">
-    <Grid Margin="16" RowDefinitions="Auto,*,Auto,Auto,Auto,Auto" RowSpacing="10">
+        Title="VoiceTranslator 语音翻译"
+        Width="900"
+        Height="780"
+        MinWidth="700"
+        MinHeight="600">
+    <Grid Margin="16" RowDefinitions="Auto,Auto,*,Auto,Auto,Auto,Auto,Auto" RowSpacing="10">
+        <!-- 第一行：会话控制与当前状态 -->
         <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="10">
             <Button Content="开始会话" Command="{Binding StartCommand}" IsEnabled="{Binding CanStart}" />
             <Button Content="停止会话" Command="{Binding StopCommand}" IsEnabled="{Binding CanStop}" />
             <Button Content="字幕浮窗" Click="ToggleSubtitleWindow_Click" />
             <TextBlock Text="{Binding StatusText}" VerticalAlignment="Center" FontWeight="SemiBold" />
-            <TextBlock Text="热键 Ctrl+Alt+S / M / H"
+            <TextBlock Text="关闭本窗口即退出程序"
                        VerticalAlignment="Center"
                        FontSize="11"
                        Foreground="#FF9A9A9A" />
         </StackPanel>
 
-        <Border Grid.Row="1" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="8" Padding="14">
-            <ScrollViewer VerticalScrollBarVisibility="Auto">
-                <TextBlock Text="{Binding SubtitleText}"
-                           TextWrapping="Wrap"
-                           FontSize="18"
-                           LineHeight="28" />
-            </ScrollViewer>
+        <!-- 第二行：最常用的三个开关（翻译方向 / 是否播报 / 静音）与保存 -->
+        <Border Grid.Row="1" Background="#14FFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="8" Padding="12">
+            <Grid ColumnDefinitions="Auto,300,Auto,Auto,*" ColumnSpacing="12">
+                <TextBlock Grid.Column="0" Text="翻译方向" VerticalAlignment="Center" FontWeight="SemiBold" />
+                <ComboBox Grid.Column="1"
+                          HorizontalAlignment="Stretch"
+                          ItemsSource="{Binding LanguageOptions}"
+                          SelectedItem="{Binding LanguageOption, Mode=TwoWay}" />
+                <CheckBox Grid.Column="2"
+                          Content="播报译文（关闭=只看字幕）"
+                          IsChecked="{Binding SpeakOutput, Mode=TwoWay}"
+                          VerticalAlignment="Center" />
+                <CheckBox Grid.Column="3"
+                          Content="静音译文"
+                          IsChecked="{Binding Mute, Mode=TwoWay}"
+                          VerticalAlignment="Center" />
+                <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+                    <TextBlock Text="有未保存的更改"
+                               IsVisible="{Binding HasUnsavedChanges}"
+                               Foreground="#FFFFC94D"
+                               FontSize="12"
+                               VerticalAlignment="Center" />
+                    <Button Content="保存设置" Command="{Binding SaveSettingsCommand}" />
+                </StackPanel>
+            </Grid>
         </Border>
 
-        <Border Grid.Row="2"
+        <!-- 字幕区：没有字幕时显示空状态占位 -->
+        <Border Grid.Row="2" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="8" Padding="14">
+            <Grid>
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <TextBlock Text="{Binding SubtitleText}"
+                               TextWrapping="Wrap"
+                               FontSize="18"
+                               LineHeight="28" />
+                </ScrollViewer>
+                <TextBlock Text="{Binding SubtitlePlaceholder}"
+                           IsVisible="{Binding ShowSubtitlePlaceholder}"
+                           TextWrapping="Wrap"
+                           FontSize="15"
+                           Foreground="#FF8A8A8A"
+                           VerticalAlignment="Center"
+                           HorizontalAlignment="Center" />
+            </Grid>
+        </Border>
+
+        <Border Grid.Row="3"
                 IsVisible="{Binding HasMuteHint}"
                 Background="#33FFB020"
                 BorderBrush="#66FFD060"
@@ -39,7 +77,7 @@
             <TextBlock Text="{Binding MuteHintText}" TextWrapping="Wrap" Foreground="#FFFFE0A0" />
         </Border>
 
-        <Border Grid.Row="3"
+        <Border Grid.Row="4"
                 IsVisible="{Binding HasAlert}"
                 Background="#33B00020"
                 BorderBrush="#66FF6B6B"
@@ -49,107 +87,131 @@
             <TextBlock Text="{Binding AlertText}" TextWrapping="Wrap" Foreground="#FFFFB4B4" />
         </Border>
 
-        <Expander Grid.Row="4" Header="设置（保存后下次会话生效，FR-603）" MaxHeight="400">
+        <!-- 停止后的本次会话小结（段数 / 停止时丢段 / 记录路径） -->
+        <Border Grid.Row="5"
+                IsVisible="{Binding HasSessionSummary}"
+                Background="#1420A020"
+                BorderBrush="#6620A020"
+                BorderThickness="1"
+                CornerRadius="6"
+                Padding="10">
+            <TextBlock Text="{Binding SessionSummaryText}" TextWrapping="Wrap" Foreground="#FFC8E6C8" />
+        </Border>
+
+        <Expander Grid.Row="6" Header="设置（点「保存设置」后生效，下次开始会话时应用）" MaxHeight="380">
             <ScrollViewer VerticalScrollBarVisibility="Auto">
-            <StackPanel Spacing="10" Margin="0,10,0,0">
-                <Grid ColumnDefinitions="120,260,*"
-                      RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto"
-                      RowSpacing="8"
-                      ColumnSpacing="12">
-                    <TextBlock Grid.Row="0" Grid.Column="0" Text="音源" VerticalAlignment="Center" />
-                    <ComboBox Grid.Row="0" Grid.Column="1"
-                              ItemsSource="{Binding InputSourceOptions}"
-                              SelectedItem="{Binding InputSourceOption, Mode=TwoWay}" />
-                    <TextBlock Grid.Row="0" Grid.Column="2" Text="同会话不可切换（D-01）"
-                               VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" />
+                <StackPanel Spacing="10" Margin="0,10,0,0">
+                    <Grid ColumnDefinitions="150,260,*"
+                          RowDefinitions="Auto,Auto,Auto,Auto,Auto"
+                          RowSpacing="8"
+                          ColumnSpacing="12">
+                        <TextBlock Grid.Row="0" Grid.Column="0" Text="音源" VerticalAlignment="Center" />
+                        <ComboBox Grid.Row="0" Grid.Column="1"
+                                  ItemsSource="{Binding InputSourceOptions}"
+                                  SelectedItem="{Binding InputSourceOption, Mode=TwoWay}" />
+                        <TextBlock Grid.Row="0" Grid.Column="2"
+                                   Text="系统混音=抓整机声音；麦克风=抓你的说话；指定应用=只抓那个应用（切换后需重新开始会话）"
+                                   VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" TextWrapping="Wrap" />
 
-                    <TextBlock Grid.Row="1" Grid.Column="0" Text="语言方向" VerticalAlignment="Center" />
-                    <ComboBox Grid.Row="1" Grid.Column="1"
-                              ItemsSource="{Binding LanguageOptions}"
-                              SelectedItem="{Binding LanguageOption, Mode=TwoWay}" />
-                    <TextBlock Grid.Row="1" Grid.Column="2" Text="中 → 英 / 英 → 中（D-04）"
-                               VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" />
+                        <TextBlock Grid.Row="1" Grid.Column="0" Text="字幕内容" VerticalAlignment="Center" />
+                        <ComboBox Grid.Row="1" Grid.Column="1"
+                                  ItemsSource="{Binding SubtitleModeOptions}"
+                                  SelectedItem="{Binding SubtitleModeOption, Mode=TwoWay}" />
+                        <TextBlock Grid.Row="1" Grid.Column="2"
+                                   Text="选择只显示译文，或原文+译文对照；改动对之后到达的字幕立即生效"
+                                   VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" TextWrapping="Wrap" />
 
-                    <TextBlock Grid.Row="2" Grid.Column="0" Text="字幕模式" VerticalAlignment="Center" />
-                    <ComboBox Grid.Row="2" Grid.Column="1"
-                              ItemsSource="{Binding SubtitleModeOptions}"
-                              SelectedItem="{Binding SubtitleModeOption, Mode=TwoWay}" />
-                    <TextBlock Grid.Row="2" Grid.Column="2" Text="默认仅译文；切换对之后到达的字幕立即生效"
-                               VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" />
+                        <TextBlock Grid.Row="2" Grid.Column="0" Text="译文音量" VerticalAlignment="Center" />
+                        <Slider Grid.Row="2" Grid.Column="1" Minimum="0" Maximum="1" TickFrequency="0.05"
+                                Value="{Binding Volume, Mode=TwoWay}" />
+                        <TextBlock Grid.Row="2" Grid.Column="2"
+                                   Text="只影响本应用播出的译文，立即生效（勾选上方「静音译文」可快速静音）"
+                                   VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" TextWrapping="Wrap" />
 
-                    <TextBlock Grid.Row="3" Grid.Column="0" Text="VAD 断句静音（ms）" VerticalAlignment="Center" />
-                    <Slider Grid.Row="3" Grid.Column="1" Minimum="200" Maximum="1500" TickFrequency="50"
-                            Value="{Binding EndSilenceMs, Mode=TwoWay}" />
-                    <TextBlock Grid.Row="3" Grid.Column="2" Text="{Binding EndSilenceMs}"
-                               VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" />
+                        <TextBlock Grid.Row="3" Grid.Column="0" Text="会话记录" VerticalAlignment="Center" />
+                        <CheckBox Grid.Row="3" Grid.Column="1" Content="停止时保存本次会话记录"
+                                  IsChecked="{Binding SessionLogEnabled, Mode=TwoWay}" />
+                        <TextBlock Grid.Row="3" Grid.Column="2"
+                                   Text="把每句原文与译文存成一个文本文件，方便之后回看；关闭则不产生文件"
+                                   VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" TextWrapping="Wrap" />
 
-                    <TextBlock Grid.Row="4" Grid.Column="0" Text="VAD 语音门限（dBFS）" VerticalAlignment="Center" />
-                    <Slider Grid.Row="4" Grid.Column="1" Minimum="-60" Maximum="-20" TickFrequency="1"
-                            Value="{Binding SpeechThresholdDbfs, Mode=TwoWay}" />
-                    <TextBlock Grid.Row="4" Grid.Column="2" Text="{Binding SpeechThresholdDbfs}"
-                               VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" />
-
-                    <TextBlock Grid.Row="5" Grid.Column="0" Text="译文音量" VerticalAlignment="Center" />
-                    <Slider Grid.Row="5" Grid.Column="1" Minimum="0" Maximum="1" TickFrequency="0.05"
-                            Value="{Binding Volume, Mode=TwoWay}" />
-                    <CheckBox Grid.Row="5" Grid.Column="2" Content="静音" IsChecked="{Binding Mute, Mode=TwoWay}" />
-
-                    <TextBlock Grid.Row="6" Grid.Column="0" Text="回声抑制" VerticalAlignment="Center" />
-                    <CheckBox Grid.Row="6" Grid.Column="1" Content="启用（FR-107）"
-                              IsChecked="{Binding EchoEnabled, Mode=TwoWay}" />
-                    <TextBlock Grid.Row="6" Grid.Column="2" Text="关闭后不再抑制本应用播放被环回采集的译文"
-                               VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" />
-
-                    <TextBlock Grid.Row="7" Grid.Column="0" Text="译文播报" VerticalAlignment="Center" />
-                    <CheckBox Grid.Row="7" Grid.Column="1" Content="播报译文音频（关闭=不播报，仅字幕）"
-                              IsChecked="{Binding SpeakOutput, Mode=TwoWay}" />
-                    <TextBlock Grid.Row="7" Grid.Column="2" Text="关闭后跳过 TTS 合成与播放，仅输出字幕（FR-407）"
-                               VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" />
-
-                    <TextBlock Grid.Row="8" Grid.Column="0" Text="会话记录" VerticalAlignment="Center" />
-                    <CheckBox Grid.Row="8" Grid.Column="1" Content="停止时保存会话记录（TSV）"
-                              IsChecked="{Binding SessionLogEnabled, Mode=TwoWay}" />
-                    <TextBlock Grid.Row="8" Grid.Column="2" Text="写入用户目录 records，可导出（FR-506）；关闭后不产生文件"
-                               VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" />
-
-                    <TextBlock Grid.Row="9" Grid.Column="0" Text="目标应用" VerticalAlignment="Center" />
-                    <Grid Grid.Row="9" Grid.Column="1" ColumnDefinitions="*,Auto">
-                        <ComboBox Grid.Column="0" IsEditable="True" HorizontalAlignment="Stretch"
-                                  ItemsSource="{Binding AppOptions}"
-                                  Text="{Binding TargetApp, Mode=TwoWay}" />
-                        <Button Grid.Column="1" Content="刷新" Margin="8,0,0,0"
-                                Command="{Binding RefreshAppsCommand}" />
+                        <TextBlock Grid.Row="4" Grid.Column="0" Text="目标应用" VerticalAlignment="Center" />
+                        <Grid Grid.Row="4" Grid.Column="1" ColumnDefinitions="*,Auto">
+                            <ComboBox Grid.Column="0" IsEditable="True" HorizontalAlignment="Stretch"
+                                      ItemsSource="{Binding AppOptions}"
+                                      Text="{Binding TargetApp, Mode=TwoWay}" />
+                            <Button Grid.Column="1" Content="刷新" Margin="8,0,0,0"
+                                    Command="{Binding RefreshAppsCommand}" />
+                        </Grid>
+                        <TextBlock Grid.Row="4" Grid.Column="2"
+                                   Text="只在音源选「指定应用」时有效：填应用名（例如 msedge），会连它的子窗口一起抓"
+                                   VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" TextWrapping="Wrap" />
                     </Grid>
-                    <TextBlock Grid.Row="9" Grid.Column="2"
-                               Text="仅音源=指定应用时生效（FR-106）：填进程名或 pid，含其子进程"
-                               VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" />
 
-                    <TextBlock Grid.Row="10" Grid.Column="0" Text="播报时原声" VerticalAlignment="Center" />
-                    <ComboBox Grid.Row="10" Grid.Column="1"
-                              ItemsSource="{Binding DuckingOptions}"
-                              SelectedItem="{Binding DuckingOption, Mode=TwoWay}" />
-                    <TextBlock Grid.Row="10" Grid.Column="2"
-                               Text="Q-06：压低/静音会同步压低环回采集，可能漏识别；保存后下次会话生效"
-                               VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" />
+                    <Expander Header="高级（一般不用改）">
+                        <Grid ColumnDefinitions="150,260,*"
+                              RowDefinitions="Auto,Auto,Auto,Auto,Auto"
+                              RowSpacing="8"
+                              ColumnSpacing="12"
+                              Margin="0,10,0,0">
+                            <TextBlock Grid.Row="0" Grid.Column="0" Text="断句停顿" VerticalAlignment="Center" />
+                            <Slider Grid.Row="0" Grid.Column="1" Minimum="200" Maximum="1500" TickFrequency="50"
+                                    Value="{Binding EndSilenceMs, Mode=TwoWay}" />
+                            <StackPanel Grid.Row="0" Grid.Column="2" Spacing="2" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding EndSilenceMs}" FontSize="12" Foreground="#FF9A9A9A" />
+                                <TextBlock Text="停顿多久算一句话说完；调大更完整，但字幕出得更慢"
+                                           FontSize="12" Foreground="#FF9A9A9A" TextWrapping="Wrap" />
+                            </StackPanel>
 
-                    <TextBlock Grid.Row="11" Grid.Column="0" Text="播报声道" VerticalAlignment="Center" />
-                    <ComboBox Grid.Row="11" Grid.Column="1"
-                              ItemsSource="{Binding ChannelBiasOptions}"
-                              SelectedItem="{Binding ChannelBiasOption, Mode=TwoWay}" />
-                    <TextBlock Grid.Row="11" Grid.Column="2"
-                               Text="只把译文放到一侧，原声不变；建议戴耳机。单声道设备会降级为正常输出，完整分离需虚拟声卡"
-                               VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" TextWrapping="Wrap" />
-                </Grid>
+                            <TextBlock Grid.Row="1" Grid.Column="0" Text="说话灵敏度" VerticalAlignment="Center" />
+                            <Slider Grid.Row="1" Grid.Column="1" Minimum="-60" Maximum="-20" TickFrequency="1"
+                                    Value="{Binding SpeechThresholdDbfs, Mode=TwoWay}" />
+                            <StackPanel Grid.Row="1" Grid.Column="2" Spacing="2" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding SpeechThresholdDbfs}" FontSize="12" Foreground="#FF9A9A9A" />
+                                <TextBlock Text="低于该音量当作背景噪声；环境吵时调高，声音小调低"
+                                           FontSize="12" Foreground="#FF9A9A9A" TextWrapping="Wrap" />
+                            </StackPanel>
 
-                <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="12">
-                    <Button Grid.Column="0" Content="保存设置" Command="{Binding SaveSettingsCommand}" />
-                    <Button Grid.Column="1" Content="导出最近会话记录…" IsEnabled="{Binding HasRecord}" Click="ExportRecord_Click" />
-                    <TextBlock Grid.Column="2" Text="{Binding SettingsHint}" TextWrapping="Wrap" VerticalAlignment="Center" />
-                </Grid>
-            </StackPanel>
+                            <TextBlock Grid.Row="2" Grid.Column="0" Text="回声抑制" VerticalAlignment="Center" />
+                            <CheckBox Grid.Row="2" Grid.Column="1" Content="启用"
+                                      IsChecked="{Binding EchoEnabled, Mode=TwoWay}" />
+                            <TextBlock Grid.Row="2" Grid.Column="2"
+                                       Text="避免把自己播出的译文又当外语重新翻译一遍（播报模式才用得上）"
+                                       VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" TextWrapping="Wrap" />
+
+                            <TextBlock Grid.Row="3" Grid.Column="0" Text="播报时原声" VerticalAlignment="Center" />
+                            <ComboBox Grid.Row="3" Grid.Column="1"
+                                      ItemsSource="{Binding DuckingOptions}"
+                                      SelectedItem="{Binding DuckingOption, Mode=TwoWay}" />
+                            <TextBlock Grid.Row="3" Grid.Column="2"
+                                       Text="播报译文时是否压低或静音外语原声；压低会连带影响识别，可能漏句"
+                                       VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" TextWrapping="Wrap" />
+
+                            <TextBlock Grid.Row="4" Grid.Column="0" Text="播报声道" VerticalAlignment="Center" />
+                            <ComboBox Grid.Row="4" Grid.Column="1"
+                                      ItemsSource="{Binding ChannelBiasOptions}"
+                                      SelectedItem="{Binding ChannelBiasOption, Mode=TwoWay}" />
+                            <TextBlock Grid.Row="4" Grid.Column="2"
+                                       Text="把译文只放到一侧，方便与原声区分；建议戴耳机。单声道设备会自动退化为正常输出"
+                                       VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" TextWrapping="Wrap" />
+                        </Grid>
+                    </Expander>
+
+                    <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="12">
+                        <Button Grid.Column="0" Content="保存设置" Command="{Binding SaveSettingsCommand}" />
+                        <Button Grid.Column="1" Content="导出最近会话记录…" IsEnabled="{Binding HasRecord}" Click="ExportRecord_Click" />
+                        <TextBlock Grid.Column="2" Text="{Binding SettingsHint}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                    </Grid>
+                </StackPanel>
             </ScrollViewer>
         </Expander>
 
-        <TextBlock Grid.Row="5" Text="{Binding StatusBarText}" FontSize="12" Foreground="#FFB8B8B8" TextWrapping="Wrap" />
+        <StackPanel Grid.Row="7" Spacing="4">
+            <TextBlock Text="热键：Ctrl+Alt+S 开始/停止会话｜Ctrl+Alt+M 静音译文｜Ctrl+Alt+H 显示/隐藏主窗口"
+                       FontSize="12"
+                       Foreground="#FF9A9A9A"
+                       TextWrapping="Wrap" />
+            <TextBlock Text="{Binding StatusBarText}" FontSize="12" Foreground="#FFB8B8B8" TextWrapping="Wrap" />
+        </StackPanel>
     </Grid>
 </Window>

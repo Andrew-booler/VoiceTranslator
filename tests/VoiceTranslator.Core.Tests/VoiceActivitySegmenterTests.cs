@@ -190,8 +190,9 @@ public sealed class VoiceActivitySegmenterTests
         segmenter.Push(Concat(Silence(100), Tone(400)));
         Assert.Empty(TakeAll(segmenter));
 
-        segmenter.Flush();
+        var open = segmenter.Flush();
 
+        Assert.Equal(TimeSpan.FromMilliseconds(400), open);
         var segment = Assert.Single(TakeAll(segmenter));
         Assert.Equal(TimeSpan.FromMilliseconds(500), segment.PcmEnd);
     }

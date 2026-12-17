@@ -55,6 +55,19 @@ internal static class SessionCheck
             };
         }
 
+        if (!silent)
+        {
+            // 默认配置已改为不播报（2026-12-18）；本自测的闭环（播放 → 环回采集 → 回声抑制）需要真实播放，
+            // 因此取证时强制播报，只有 --silent 才走不播报路径。
+            sessionConfiguration = sessionConfiguration with
+            {
+                Audio = sessionConfiguration.Audio with
+                {
+                    Output = sessionConfiguration.Audio.Output with { Speak = true },
+                },
+            };
+        }
+
         configuration = sessionConfiguration;
         var audio = configuration.Audio;
         var echoEnabled = audio.Echo.Enabled;
@@ -250,6 +263,12 @@ internal static class SessionCheck
                           + (snapshot.EchoSuppressedByStrategy.Count == 0
                               ? string.Empty
                               : "（" + string.Join("；", snapshot.EchoSuppressedByStrategy.Select(pair => $"{pair.Key}={pair.Value}")) + "）"));
+        Console.WriteLine($"[session] 停止收尾（Q-14）：开口段 {snapshot.StopOpenSegment.TotalSeconds:F2}s"
+                          + (snapshot.StopOpenSegment > TimeSpan.Zero
+                              ? snapshot.StopOpenSegmentFlushed ? "（已补成段）" : "（过短未成段）"
+                              : string.Empty)
+                          + $"；宽限 {snapshot.StopGraceElapsed.TotalSeconds:F2}s / 上限 {snapshot.StopGrace.TotalSeconds:F1}s；"
+                          + $"因停止丢弃 {snapshot.StoppedDrops} 段（其中通道内未提交 {snapshot.UnsubmittedDropped} 段）");
 
         var completed = snapshot.Segments
             .Where(segment => segment.State == SegmentState.Completed && segment.Latency is not null)
