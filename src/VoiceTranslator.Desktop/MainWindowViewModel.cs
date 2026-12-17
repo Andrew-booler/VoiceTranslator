@@ -3,6 +3,7 @@ using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using NAudio.CoreAudioApi;
+using VoiceTranslator.Core.Audio;
 using VoiceTranslator.Core.Configuration;
 using VoiceTranslator.Core.Pipeline;
 using VoiceTranslator.Core.Presentation;
@@ -76,6 +77,10 @@ public partial class MainWindowViewModel : ObservableObject
     [ObservableProperty]
     private ChoiceOption _duckingOption = new("off", "不处理（原声与译文叠加）");
 
+    /// <summary>播报声道偏置（off / left / right）：译文只放一侧，原声保持不动。</summary>
+    [ObservableProperty]
+    private ChoiceOption _channelBiasOption = new("off", "不偏置（左右相同）");
+
     [ObservableProperty]
     private ChoiceOption _languageOption = new("zh", "中 → 英");
 
@@ -126,6 +131,13 @@ public partial class MainWindowViewModel : ObservableObject
             new ChoiceOption("duck", "压低原声（端点 -12dB）"),
             new ChoiceOption("mute", "静音原声（端点静音）"),
         };
+
+        ChannelBiasOptions = new[]
+        {
+            new ChoiceOption("off", "不偏置（左右相同）"),
+            new ChoiceOption("left", "译文仅左声道"),
+            new ChoiceOption("right", "译文仅右声道"),
+        };
         LanguageOptions = new[]
         {
             new ChoiceOption("zh", "中 → 英"),
@@ -148,6 +160,7 @@ public partial class MainWindowViewModel : ObservableObject
         EchoEnabled = _configuration.Audio.Echo.Enabled;
         SpeakOutput = _configuration.Audio.Output.Speak;
         DuckingOption = Find(DuckingOptions, _configuration.Audio.Output.Ducking);
+        ChannelBiasOption = Find(ChannelBiasOptions, _configuration.Audio.Output.ChannelBias);
         SessionLogEnabled = _configuration.Ui.SessionLog;
         SpeechThresholdDbfs = _configuration.Audio.Vad.SpeechThresholdDbfs;
         EndSilenceMs = _configuration.Audio.Vad.EndSilenceMs;
@@ -169,6 +182,9 @@ public partial class MainWindowViewModel : ObservableObject
 
     /// <summary>Q-06 原声处理选项（off / duck / mute）。</summary>
     public IReadOnlyList<ChoiceOption> DuckingOptions { get; }
+
+    /// <summary>播报声道偏置选项（off / left / right）。</summary>
+    public IReadOnlyList<ChoiceOption> ChannelBiasOptions { get; }
 
     public IReadOnlyList<ChoiceOption> LanguageOptions { get; }
 
@@ -333,7 +349,7 @@ public partial class MainWindowViewModel : ObservableObject
                 SpeechThresholdDbfs = SpeechThresholdDbfs,
                 EndSilenceMs = (int)Math.Round(EndSilenceMs),
             },
-            Output = _configuration.Audio.Output with { Volume = Volume, Mute = Mute, Speak = SpeakOutput, Ducking = DuckingOption.Value },
+            Output = _configuration.Audio.Output with { Volume = Volume, Mute = Mute, Speak = SpeakOutput, Ducking = DuckingOption.Value, ChannelBias = ChannelBiasOption.Value },
             Echo = _configuration.Audio.Echo with { Enabled = EchoEnabled },
         };
         var ui = _configuration.Ui with
@@ -410,6 +426,14 @@ public partial class MainWindowViewModel : ObservableObject
         }
     }
 
+    /// <summary>状态栏里的声道偏置提示（off 时不显示；建议戴耳机便于分辨左右）。</summary>
+    private string ChannelBiasText => ChannelBiasRules.Parse(ChannelBiasOption.Value) switch
+    {
+        OutputChannelBias.Left => "｜声道：译文仅左（建议戴耳机）",
+        OutputChannelBias.Right => "｜声道：译文仅右（建议戴耳机）",
+        _ => string.Empty,
+    };
+
     private void UpdateHealth(VoiceSessionSnapshot snapshot, bool running)
     {
         var health = new SessionHealth
@@ -435,7 +459,7 @@ public partial class MainWindowViewModel : ObservableObject
         if (snapshot is null)
         {
             return $"{keys}\n状态：空闲｜模式：{speak}｜音源：{InputSourceOption}｜语言：{LanguageOption}｜字幕：{SubtitleModeOption}"
-                + $"｜音量 {Volume * 100:F0}%{(Mute ? "（静音）" : string.Empty)}";
+                + $"｜音量 {Volume * 100:F0}%{(Mute ? "（静音）" : string.Empty)}{ChannelBiasText}";
         }
 
         var latest = snapshot.SegmentSummaries.LastOrDefault(segment => segment.Latency is not null);
@@ -455,7 +479,7 @@ public partial class MainWindowViewModel : ObservableObject
 
         return keys
             + $"\n状态：{state} {elapsed}｜模式：{speak}｜音源：{snapshot.InputSource}｜采集设备：{device}"
-            + $"｜音量 {Volume * 100:F0}%{(Mute ? "（静音）" : string.Empty)}｜最近 SL：{latency}"
+            + $"｜音量 {Volume * 100:F0}%{(Mute ? "（静音）" : string.Empty)}{ChannelBiasText}｜最近 SL：{latency}"
             + $"\n计数：提交 {snapshot.SubmittedSegments} / 在飞 {snapshot.PendingSegments} / 回声命中 {snapshot.EchoSuppressedCount}"
             + $" / 积压丢弃 {snapshot.BacklogDrops} / 阶段暂停丢弃 {snapshot.StagePausedDrops} / 通道未提交丢弃 {snapshot.UnsubmittedDropped}"
             + failureLine;

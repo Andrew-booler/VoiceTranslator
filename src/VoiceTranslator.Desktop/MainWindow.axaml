@@ -53,7 +53,7 @@
             <ScrollViewer VerticalScrollBarVisibility="Auto">
             <StackPanel Spacing="10" Margin="0,10,0,0">
                 <Grid ColumnDefinitions="120,260,*"
-                      RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto"
+                      RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto"
                       RowSpacing="8"
                       ColumnSpacing="12">
                     <TextBlock Grid.Row="0" Grid.Column="0" Text="音源" VerticalAlignment="Center" />
@@ -131,6 +131,14 @@
                     <TextBlock Grid.Row="10" Grid.Column="2"
                                Text="Q-06：压低/静音会同步压低环回采集，可能漏识别；保存后下次会话生效"
                                VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" />
+
+                    <TextBlock Grid.Row="11" Grid.Column="0" Text="播报声道" VerticalAlignment="Center" />
+                    <ComboBox Grid.Row="11" Grid.Column="1"
+                              ItemsSource="{Binding ChannelBiasOptions}"
+                              SelectedItem="{Binding ChannelBiasOption, Mode=TwoWay}" />
+                    <TextBlock Grid.Row="11" Grid.Column="2"
+                               Text="只把译文放到一侧，原声不变；建议戴耳机。单声道设备会降级为正常输出，完整分离需虚拟声卡"
+                               VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" TextWrapping="Wrap" />
                 </Grid>
 
                 <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="12">

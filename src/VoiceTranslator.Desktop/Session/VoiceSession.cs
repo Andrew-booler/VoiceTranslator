@@ -224,7 +224,11 @@ internal sealed class VoiceSession : IAsyncDisposable
             _capture = capture;
 
             // 输出设备目前只支持系统默认设备（audio.output.device 的显式选择尚未实现，见音频链路 §8）。
-            _player = new WasapiPcmPlayer(null, audio.Output.Volume, audio.Output.Mute);
+            _player = new WasapiPcmPlayer(
+                null,
+                audio.Output.Volume,
+                audio.Output.Mute,
+                ChannelBiasRules.Parse(audio.Output.ChannelBias));
 
             // Q-06：播报时压低/静音原声只对系统混音音源有意义；默认 off 不构造。
             if (source == AudioInputSource.SystemMix

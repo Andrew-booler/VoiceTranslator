@@ -213,6 +213,15 @@ public sealed record AudioOutputConfiguration
     /// （M3-4 实测：端点静音时环回仍有回调但采集到静音），可能漏识别；下次会话生效。
     /// </summary>
     public string Ducking { get; init; } = DefaultDucking;
+
+    public const string DefaultChannelBias = "off";
+
+    /// <summary>
+    /// 播报声道偏置：off（左右都放译文，默认）/ left / right——把本应用播出的译文单声道化后只放到一侧，
+    /// 便于「原声在一侧、译文在另一侧」的内容分辨。只影响本应用播出的译文，**不改变**系统原声与其它应用的声道；
+    /// 设备不足双声道时降级为正常输出。完整分离需虚拟声卡/APO，不在支持范围。下次会话生效。
+    /// </summary>
+    public string ChannelBias { get; init; } = DefaultChannelBias;
 }
 
 /// <summary>回声抑制配置，键名前缀 audio.echo（docs/音频链路设计.md §6、§8）。</summary>

@@ -26,6 +26,7 @@ internal sealed class WasapiPcmPlayer : IDisposable, IPlaybackSink, IAudioOutput
     private readonly object _sync = new();
     private readonly MMDeviceEnumerator _enumerator = new();
     private readonly TimeSpan _idleTimeout;
+    private readonly OutputChannelBias _bias;
     private readonly Timer _idleTimer;
 
     private DeviceSession? _session;
@@ -40,7 +41,8 @@ internal sealed class WasapiPcmPlayer : IDisposable, IPlaybackSink, IAudioOutput
     /// <param name="idleTimeout">空闲多久释放设备；为 null 时取 <see cref="DefaultIdleTimeout"/>。</param>
     /// <param name="volume">初始音量，范围 0～1（FR-403）。</param>
     /// <param name="mute">初始静音状态（FR-403）。</param>
-    public WasapiPcmPlayer(TimeSpan? idleTimeout = null, double volume = 1.0, bool mute = false)
+    /// <param name="bias">播报声道偏置（off/left/right）；设备不足双声道时自动降级。</param>
+    public WasapiPcmPlayer(TimeSpan? idleTimeout = null, double volume = 1.0, bool mute = false, OutputChannelBias bias = OutputChannelBias.None)
     {
         _idleTimeout = idleTimeout ?? DefaultIdleTimeout;
         if (_idleTimeout <= TimeSpan.Zero)
@@ -50,6 +52,7 @@ internal sealed class WasapiPcmPlayer : IDisposable, IPlaybackSink, IAudioOutput
 
         _volume = Clamp(volume);
         _mute = mute;
+        _bias = bias;
         _lastWriteTicks = Environment.TickCount64;
 
         lock (_sync)
@@ -85,6 +88,21 @@ internal sealed class WasapiPcmPlayer : IDisposable, IPlaybackSink, IAudioOutput
             lock (_sync)
             {
                 return _mixFormat;
+            }
+        }
+    }
+
+    /// <summary>播报声道偏置方向（off/left/right）。</summary>
+    public OutputChannelBias ChannelBias => _bias;
+
+    /// <summary>设备不足双声道，偏置已降级为正常输出（界面据此提示）。</summary>
+    public bool IsBiasDegraded
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return ChannelBiasRules.IsDegraded(_bias, _mixFormat.Channels);
             }
         }
     }
@@ -169,7 +187,7 @@ internal sealed class WasapiPcmPlayer : IDisposable, IPlaybackSink, IAudioOutput
             }
 
             var session = _session;
-            var converted = PcmConverter.ToDeviceFormat(pcm, session.MixFormat, _mute ? 0 : _volume);
+            var converted = PcmConverter.ToDeviceFormat(pcm, session.MixFormat, _mute ? 0 : _volume, _bias);
             session.Buffer.AddSamples(converted, 0, converted.Length);
 
             if (!session.Started)

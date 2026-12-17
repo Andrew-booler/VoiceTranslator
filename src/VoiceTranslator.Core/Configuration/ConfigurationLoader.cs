@@ -118,6 +118,7 @@ public static class ConfigurationLoader
         builder.TtsConcurrency = ReadInt32(root, "providers", "tts", "concurrency") ?? builder.TtsConcurrency;
         builder.OutputDevice = ReadString(root, "audio", "output", "device") ?? builder.OutputDevice;
         builder.OutputDucking = ReadString(root, "audio", "output", "ducking") ?? builder.OutputDucking;
+        builder.OutputChannelBias = ReadString(root, "audio", "output", "channelBias") ?? builder.OutputChannelBias;
 
         builder.InputSource = ReadString(root, "audio", "input", "source") ?? builder.InputSource;
         builder.InputDevice = ReadString(root, "audio", "input", "device") ?? builder.InputDevice;
@@ -256,6 +257,7 @@ public static class ConfigurationLoader
 
         public string OutputDevice = string.Empty;
         public string OutputDucking = AudioOutputConfiguration.DefaultDucking;
+        public string OutputChannelBias = AudioOutputConfiguration.DefaultChannelBias;
 
         public string InputSource = AudioInputConfiguration.DefaultSource;
         public string InputDevice = AudioInputConfiguration.DefaultDevice;
@@ -344,6 +346,7 @@ public static class ConfigurationLoader
                 BacklogMaxSegments = InRange(
                     warnings, "audio.output.backlogMaxSegments", OutputBacklogMaxSegments, 1, 10, AudioOutputConfiguration.DefaultBacklogMaxSegments),
                 Ducking = ValidateDucking(warnings),
+                ChannelBias = ValidateChannelBias(warnings),
             };
 
             var echo = new AudioEchoConfiguration
@@ -419,6 +422,24 @@ public static class ConfigurationLoader
                     SessionLog = UiSessionLog,
                 },
             };
+        }
+
+        /// <summary>声道偏置只接受 off / left / right；未知值回退 off。</summary>
+        private string ValidateChannelBias(List<string> warnings)
+        {
+            var value = (OutputChannelBias ?? string.Empty).Trim().ToLowerInvariant();
+            if (value.Length == 0)
+            {
+                return AudioOutputConfiguration.DefaultChannelBias;
+            }
+
+            if (value is "off" or "left" or "right")
+            {
+                return value;
+            }
+
+            warnings.Add($"audio.output.channelBias 取值为 {OutputChannelBias}，只支持 off / left / right，已回退默认 {AudioOutputConfiguration.DefaultChannelBias}。");
+            return AudioOutputConfiguration.DefaultChannelBias;
         }
 
         /// <summary>Q-06：播报时处理原声的方式只接受 off / duck / mute；未知值回退 off（不改变现状）。</summary>

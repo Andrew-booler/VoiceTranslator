@@ -7,10 +7,16 @@ namespace VoiceTranslator.Desktop.Audio;
 /// <summary>
 /// 把 Core 的 16kHz / 单声道 / 16bit PCM 转成设备混音格式：线性插值重采样 + 声道复制。
 /// 重采样只允许出现在 Desktop 音频后端（D-09）。
+/// 声道偏置（off/left/right）只影响本应用播出的译文：目标声道写样本，其余声道写 0；
+/// 设备不足双声道时按 <see cref="ChannelBiasRules.IsDegraded"/> 降级为正常输出。
 /// </summary>
 internal static class PcmConverter
 {
-    public static byte[] ToDeviceFormat(ReadOnlySpan<byte> source, WaveFormat target, double gain = 1.0)
+    public static byte[] ToDeviceFormat(
+        ReadOnlySpan<byte> source,
+        WaveFormat target,
+        double gain = 1.0,
+        OutputChannelBias bias = OutputChannelBias.None)
     {
         var inputSamples = source.Length / 2;
         if (inputSamples == 0)
@@ -36,14 +42,15 @@ internal static class PcmConverter
 
             for (var channel = 0; channel < target.Channels; channel++)
             {
+                var value = ChannelBiasRules.IsSilenced(bias, target.Channels, channel) ? 0f : sample;
                 var offset = (index * target.Channels + channel) * bytesPerSample;
                 if (isFloat)
                 {
-                    BinaryPrimitives.WriteSingleLittleEndian(buffer.AsSpan(offset), sample);
+                    BinaryPrimitives.WriteSingleLittleEndian(buffer.AsSpan(offset), value);
                 }
                 else if (target.BitsPerSample == 16)
                 {
-                    BinaryPrimitives.WriteInt16LittleEndian(buffer.AsSpan(offset), (short)(sample * short.MaxValue));
+                    BinaryPrimitives.WriteInt16LittleEndian(buffer.AsSpan(offset), (short)(value * short.MaxValue));
                 }
                 else
                 {

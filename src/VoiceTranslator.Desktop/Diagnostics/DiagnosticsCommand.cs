@@ -17,6 +17,7 @@ internal static class DiagnosticsCommand
             "--verify-loopback" => LoopbackCheck.Run(ParseSeconds(args)),
             "--verify-mute" => MuteProbe.RunAsync(ParseSeconds(args)).GetAwaiter().GetResult(),
             "--verify-capture" => CaptureCheck.Run(args),
+            "--verify-pan" => PanCheck.Run(args),
             "--verify-vad" => VadCheck.Run(args, configuration.Configuration.Audio.Vad.ToVadOptions()),
             "--verify-pipeline" => PipelineCheck.RunAsync(configuration.Configuration.Providers.Tts).GetAwaiter().GetResult(),
             "--verify-echo" => EchoCheck.RunAsync(configuration.Configuration.Audio.Echo).GetAwaiter().GetResult(),
@@ -56,7 +57,8 @@ internal static class DiagnosticsCommand
         Console.WriteLine("  VoiceTranslator.Desktop --verify-provider-timing  翻译/合成计时口径复核：冷热连接、首帧、本地入队拆分");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-loopback [秒数]   验证 WASAPI 环回采集（默认 5 秒）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-mute [秒数]      临时静音默认输出端点并采集，确认静音时是否仍能产生字幕（默认 5 秒）");
-        Console.WriteLine("  VoiceTranslator.Desktop --verify-capture [秒数] [--mic] 验证采集→下混/重采样→环形缓冲（默认系统混音 5 秒）");
+        Console.WriteLine("  VoiceTranslator.Desktop --verify-capture [秒数] [--mic] [--app 进程名|pid|self] 验证采集→下混/重采样→环形缓冲（默认系统混音 5 秒）");
+        Console.WriteLine("  VoiceTranslator.Desktop --verify-pan [left|right] 验证播报声道偏置：播 1.5s 正弦音并用环回采集比较左右声道能量");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-vad [wav]       验证 VAD 切句与静音门限（默认合成信号）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-pipeline       验证三段并行管线与播放队列（全替身，无声无网络）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-echo           验证回声抑制接入管线与按方案计数（全替身，无声无网络）");
