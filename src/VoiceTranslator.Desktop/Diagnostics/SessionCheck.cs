@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using VoiceTranslator.Core.Audio;
 using VoiceTranslator.Core.Configuration;
+using VoiceTranslator.Core.Eval;
 using VoiceTranslator.Core.Pipeline;
 using VoiceTranslator.Core.Providers;
 using VoiceTranslator.Core.Providers.Aliyun;
@@ -44,6 +45,7 @@ internal static class SessionCheck
         ISpeechRecognizer recognizer;
         ITranslator translator;
         var synthesizers = new List<ISpeechSynthesizer>();
+        AliyunSpeechRecognizer? realRecognizer = null;
 
         if (real)
         {
@@ -60,10 +62,11 @@ internal static class SessionCheck
                 return 1;
             }
 
-            recognizer = new AliyunSpeechRecognizer(
+            realRecognizer = new AliyunSpeechRecognizer(
                 providers.Asr.ApiKey,
                 AliyunSpeechRecognizer.DefaultModel,
                 ResolveEndpoint(providers.Asr.Endpoint, AliyunSpeechRecognizer.DefaultEndpoint));
+            recognizer = realRecognizer;
             translator = new AliyunTranslator(providers.Mt.ApiKey, providers.Mt.Type);
             for (var index = 0; index < configuration.Providers.Tts.Concurrency; index++)
             {
@@ -125,7 +128,7 @@ internal static class SessionCheck
             return 1;
         }
 
-        Report(snapshot, samples, real);
+        Report(snapshot, samples, real, realRecognizer, synthesizers);
 
         return Check(snapshot, real, echoEnabled, memoryRunaway) ? 0 : 1;
     }
@@ -179,7 +182,12 @@ internal static class SessionCheck
                && samples[^1].WorkingSet - samples[start].WorkingSet > GrowthThresholdBytes;
     }
 
-    private static void Report(VoiceSessionSnapshot snapshot, List<MemorySample> samples, bool real)
+    private static void Report(
+        VoiceSessionSnapshot snapshot,
+        List<MemorySample> samples,
+        bool real,
+        AliyunSpeechRecognizer? realRecognizer,
+        IReadOnlyList<ISpeechSynthesizer> synthesizers)
     {
         Console.WriteLine();
         Console.WriteLine($"[session] 会话时长：{snapshot.Elapsed.TotalSeconds:F1}s；模式：{(real ? "真实供应商" : "替身")}；音源：{snapshot.InputSource}");
@@ -207,12 +215,31 @@ internal static class SessionCheck
                               ? string.Empty
                               : "（" + string.Join("；", snapshot.EchoSuppressedByStrategy.Select(pair => $"{pair.Key}={pair.Value}")) + "）"));
 
+        var completed = snapshot.Segments
+            .Where(segment => segment.State == SegmentState.Completed && segment.Latency is not null)
+            .ToList();
+        if (completed.Count > 0)
+        {
+            var sl = completed.Select(segment => segment.Latency!.Value.TotalMilliseconds).ToList();
+            Console.WriteLine($"[session] SL：P50 {TextMetrics.Percentile(sl, 50):F0}ms / P95 {TextMetrics.Percentile(sl, 95):F0}ms"
+                              + $"（n={sl.Count}，仅 Completed 段；样本 <100 段，仅描述）");
+        }
+
+        if (realRecognizer is not null)
+        {
+            var ttsConnections = synthesizers.OfType<AliyunSpeechSynthesizer>().Sum(client => client.ConnectionCount);
+            Console.WriteLine($"[session] 供应商连接：ASR 建连 {realRecognizer.ConnectionCount} 次，TTS 建连 {ttsConnections} 次；"
+                              + "停止时客户端 DisposeAsync 已完成（释放路径已执行，未从对端观测关闭）");
+        }
+
         foreach (var segment in snapshot.Segments)
         {
             var drop = segment.DropReason is { } reason ? $"（{reason}：{segment.DropDetail}）" : string.Empty;
             var latency = segment.Latency is { } value ? $"{value.TotalMilliseconds:F0}ms" : "无（未送入设备）";
+            var text = segment.SourceText is { } source ? $"原文「{Truncate(source, 40)}」" : "无原文";
+            var translation = segment.TranslatedText is { } translated ? $"；译文「{Truncate(translated, 40)}」" : string.Empty;
             Console.WriteLine($"[session] {segment.Id}：{segment.State}{drop}；"
-                              + $"Pcm {segment.PcmStart.TotalSeconds:F2}～{segment.PcmEnd.TotalSeconds:F2}s；SL {latency}");
+                              + $"Pcm {segment.PcmStart.TotalSeconds:F2}～{segment.PcmEnd.TotalSeconds:F2}s；SL {latency}；{text}{translation}");
         }
 
         if (snapshot.Segments.Count == 0)
@@ -322,7 +349,8 @@ internal static class SessionCheck
             }
             else if (int.TryParse(argument, out var value))
             {
-                seconds = Math.Clamp(value, 5, 120);
+                // 上限放到 10 分钟：真实语音长会话（边播边说的回声叠加、积压与内存趋势）需要跑完一段完整音频。
+                seconds = Math.Clamp(value, 5, 600);
             }
         }
 
@@ -331,6 +359,9 @@ internal static class SessionCheck
 
     private static Uri ResolveEndpoint(string endpoint, Uri fallback) =>
         string.IsNullOrWhiteSpace(endpoint) ? fallback : new Uri(endpoint);
+
+    private static string Truncate(string? text, int max) =>
+        string.IsNullOrEmpty(text) ? "（空）" : text.Length <= max ? text : text[..max] + "…";
 
     /// <summary>会话外播一次种子音：让它被环回采集，闭环由此启动。</summary>
     private static async Task PlaySeedAsync()
