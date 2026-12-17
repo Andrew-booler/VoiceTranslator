@@ -107,8 +107,8 @@ internal sealed class VoiceSession : IAsyncDisposable
     private readonly Stopwatch _clock = new();
     private readonly AutoResetEvent _segmentReady = new(false);
 
-    private WasapiSpeechCapture? _capture;
-    private CaptureSegmentFeed? _feed;
+    private ISpeechCapture? _capture;
+    private SystemAudioDucker? _ducker;    private CaptureSegmentFeed? _feed;
     private WasapiPcmPlayer? _player;
     private PlaybackQueue? _queue;
     private SegmentScheduler? _scheduler;
@@ -203,16 +203,21 @@ internal sealed class VoiceSession : IAsyncDisposable
         }
 
         var audio = _configuration.Audio;
-        var source = string.Equals(audio.Input.Source, "microphone", StringComparison.OrdinalIgnoreCase)
-            ? AudioInputSource.Microphone
-            : AudioInputSource.SystemMix;
+        var source = audio.Input.Source.ToLowerInvariant() switch
+        {
+            "microphone" => AudioInputSource.Microphone,
+            "app" => AudioInputSource.Application,
+            _ => AudioInputSource.SystemMix,
+        };
 
         _clock.Restart();
 
-        WasapiSpeechCapture? capture = null;
+        ISpeechCapture? capture = null;
         try
         {
-            capture = new WasapiSpeechCapture(
+            capture = source == AudioInputSource.Application
+                ? CreateApplicationCapture(audio)
+                : new WasapiSpeechCapture(
                 source,
                 string.IsNullOrWhiteSpace(audio.Input.Device) ? null : audio.Input.Device,
                 TimeSpan.FromSeconds(audio.Capture.BufferSeconds));
@@ -220,6 +225,14 @@ internal sealed class VoiceSession : IAsyncDisposable
 
             // 输出设备目前只支持系统默认设备（audio.output.device 的显式选择尚未实现，见音频链路 §8）。
             _player = new WasapiPcmPlayer(null, audio.Output.Volume, audio.Output.Mute);
+
+            // Q-06：播报时压低/静音原声只对系统混音音源有意义；默认 off 不构造。
+            if (source == AudioInputSource.SystemMix
+                && audio.Output.Speak
+                && !string.Equals(audio.Output.Ducking, "off", StringComparison.OrdinalIgnoreCase))
+            {
+                _ducker = new SystemAudioDucker(audio.Output.Ducking);
+            }
 
             _queue = audio.Output.CreatePlaybackQueue();
             _scheduler = new SegmentScheduler(
@@ -243,8 +256,16 @@ internal sealed class VoiceSession : IAsyncDisposable
             _pump = new PlaybackPump(
                 _queue,
                 _player,
-                (segmentId, audibleAt) => _scheduler.NotifySegmentPlaying(segmentId, audibleAt),
-                (segmentId, audibleEnd) => _scheduler.NotifySegmentPlayed(segmentId, audibleEnd),
+                (segmentId, audibleAt) =>
+                {
+                    _ducker?.Enter();
+                    _scheduler.NotifySegmentPlaying(segmentId, audibleAt);
+                },
+                (segmentId, audibleEnd) =>
+                {
+                    _ducker?.Exit();
+                    _scheduler.NotifySegmentPlayed(segmentId, audibleEnd);
+                },
                 clock: () => _clock.Elapsed);
             _pumpTask = _pump.RunAsync(token);
 
@@ -270,6 +291,8 @@ internal sealed class VoiceSession : IAsyncDisposable
             _pumpTask?.Wait(TimeSpan.FromSeconds(2));
             _stop?.Dispose();
             _stop = null;
+            _ducker?.Dispose();
+            _ducker = null;
             _player?.Dispose();
             _player = null;
             capture?.Dispose();
@@ -350,6 +373,8 @@ internal sealed class VoiceSession : IAsyncDisposable
 
         _clock.Stop();
 
+        _ducker?.Dispose();
+        _ducker = null;
         _player?.Dispose();
         var snapshot = BuildSnapshot(feed, _player?.IsReleased ?? false);
 
@@ -370,8 +395,15 @@ internal sealed class VoiceSession : IAsyncDisposable
 
     public async ValueTask DisposeAsync() => await StopAsync().ConfigureAwait(false);
 
+    /// <summary>指定应用音源（FR-106）：按 audio.input.app 解析目标进程，打开进程树环回。</summary>
+    private static ProcessLoopbackCapture CreateApplicationCapture(AudioConfiguration audio)
+    {
+        var (processId, name) = ProcessLoopbackCapture.ResolveTarget(audio.Input.App);
+        return new ProcessLoopbackCapture(processId, name, TimeSpan.FromSeconds(audio.Capture.BufferSeconds));
+    }
+
     /// <summary>采集线程：按 20ms 节拍从环形缓冲取定长帧喂 VAD，有新段才唤醒分发线程。</summary>
-    private void CaptureLoop(CaptureSegmentFeed feed, WasapiSpeechCapture capture, CancellationToken token)
+    private void CaptureLoop(CaptureSegmentFeed feed, ISpeechCapture capture, CancellationToken token)
     {
         var frameDuration = TimeSpan.FromMilliseconds(20);
         var nextTick = _clock.Elapsed;
@@ -445,9 +477,12 @@ internal sealed class VoiceSession : IAsyncDisposable
 
         return new VoiceSessionSnapshot
         {
-            InputSource = string.Equals(_configuration.Audio.Input.Source, "microphone", StringComparison.OrdinalIgnoreCase)
-                ? "麦克风（WASAPI Capture）"
-                : "系统混音（WASAPI Loopback）",
+            InputSource = _configuration.Audio.Input.Source.ToLowerInvariant() switch
+            {
+                "microphone" => "麦克风（WASAPI Capture）",
+                "app" => $"指定应用（{_configuration.Audio.Input.App}，进程环回）",
+                _ => "系统混音（WASAPI Loopback）",
+            },
             CaptureDevice = _capture?.DeviceName ?? string.Empty,
             SystemMuted = _capture?.SystemMuted,
             OutputDevice = _player?.DeviceName ?? string.Empty,

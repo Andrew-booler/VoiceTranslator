@@ -12,7 +12,7 @@
         Topmost="True"
         WindowDecorations="None"
         WindowStartupLocation="Manual"
-        Background="#D9000000">
+        Background="#F0000000">
     <Grid RowDefinitions="*,Auto" Margin="18" PointerPressed="DragArea_PointerPressed">
         <ScrollViewer VerticalScrollBarVisibility="Auto">
             <TextBlock Text="{Binding SubtitleText}"
@@ -24,11 +24,20 @@
 
         <Grid Grid.Row="1" ColumnDefinitions="*,Auto" Margin="0,10,0,0">
             <TextBlock Text="拖动移动 · Ctrl+Alt+S 开始/停止 · Ctrl+Alt+M 静音 · Ctrl+Alt+H 显示/隐藏主窗口"
-                       FontSize="11"
-                       Foreground="#FF9A9A9A"
+                       FontSize="12"
+                       Foreground="#FFC8C8C8"
                        VerticalAlignment="Center"
                        TextWrapping="Wrap" />
-            <Button Grid.Column="1" Content="隐藏浮窗" Click="Hide_Click" />
+            <Button Grid.Column="1"
+                    Content="隐藏浮窗"
+                    Click="Hide_Click"
+                    Margin="12,0,0,0"
+                    FontSize="12"
+                    Padding="10,4"
+                    Foreground="White"
+                    Background="#26FFFFFF"
+                    BorderBrush="#40FFFFFF"
+                    BorderThickness="1" />
         </Grid>
     </Grid>
 </Window>

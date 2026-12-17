@@ -16,15 +16,18 @@ internal static class CaptureCheck
     public static int Run(string[] args)
     {
         var microphone = args.Skip(1).Any(a => a.Equals("--mic", StringComparison.OrdinalIgnoreCase));
+        var appTarget = ParseAppArg(args);
         var seconds = ParseSeconds(args);
-        var source = microphone ? AudioInputSource.Microphone : AudioInputSource.SystemMix;
+        var source = appTarget is not null
+            ? AudioInputSource.Application
+            : microphone ? AudioInputSource.Microphone : AudioInputSource.SystemMix;
 
-        Console.WriteLine($"[capture] 开始验证采集链路：音源={Describe(source)}，窗口={seconds}s");
+        Console.WriteLine($"[capture] 开始验证采集链路：音源={Describe(source, appTarget)}，窗口={seconds}s");
 
         WasapiPcmPlayer? player = null;
         try
         {
-            using var capture = new WasapiSpeechCapture(source, null, TimeSpan.FromSeconds(30));
+            using var capture = CreateCapture(source, appTarget);
             Console.WriteLine($"[capture] 采集设备：{capture.DeviceName}");
             Console.WriteLine($"[capture] 设备格式：{Describe(capture.DeviceFormat)}");
             Console.WriteLine($"[capture] 环形缓冲：{capture.Buffer.Capacity / (double)PcmFormat.Speech16kMono.BytesPerSecond:F1}s（丢最旧，不阻塞采集）");
@@ -32,11 +35,16 @@ internal static class CaptureCheck
             capture.Start();
             var stopwatch = Stopwatch.StartNew();
 
-            if (source == AudioInputSource.SystemMix)
+            if (source == AudioInputSource.SystemMix
+                || (source == AudioInputSource.Application && IsSelfTarget(appTarget)))
             {
                 player = new WasapiPcmPlayer();
                 player.Enqueue(CreateTone(TimeSpan.FromSeconds(2)));
                 Console.WriteLine($"[capture] 已向默认输出设备播放 2s / 440Hz 正弦音，输出设备：{player.DeviceName}");
+            }
+            else if (source == AudioInputSource.Application)
+            {
+                Console.WriteLine($"[capture] 指定应用模式：请在 {seconds}s 窗口内让目标应用持续播放声音，否则判 FAIL。");
             }
             else
             {
@@ -132,7 +140,42 @@ internal static class CaptureCheck
         return 5;
     }
 
-    private static string Describe(AudioInputSource source) => source == AudioInputSource.SystemMix ? "系统混音（WASAPI Loopback）" : "麦克风（WASAPI Capture）";
+    /// <summary>解析 <c>--app &lt;进程名|pid|self&gt;</c>；self 表示本进程（诊断自播自采，闭环验证）。</summary>
+    private static string? ParseAppArg(string[] args)
+    {
+        for (var index = 1; index + 1 < args.Length; index++)
+        {
+            if (args[index].Equals("--app", StringComparison.OrdinalIgnoreCase))
+            {
+                return args[index + 1];
+            }
+        }
+
+        return null;
+    }
+
+    private static bool IsSelfTarget(string? appTarget) =>
+        appTarget is not null && appTarget.Equals("self", StringComparison.OrdinalIgnoreCase);
+
+    private static ISpeechCapture CreateCapture(AudioInputSource source, string? appTarget)
+    {
+        if (appTarget is null)
+        {
+            return new WasapiSpeechCapture(source, null, TimeSpan.FromSeconds(30));
+        }
+
+        var target = IsSelfTarget(appTarget) ? Environment.ProcessId.ToString() : appTarget;
+        var (processId, name) = ProcessLoopbackCapture.ResolveTarget(target);
+        Console.WriteLine($"[capture] 目标应用：{name}（pid {processId}，进程树环回）");
+        return new ProcessLoopbackCapture(processId, name, TimeSpan.FromSeconds(30));
+    }
+
+    private static string Describe(AudioInputSource source, string? appTarget) => source switch
+    {
+        AudioInputSource.SystemMix => "系统混音（WASAPI Loopback）",
+        AudioInputSource.Microphone => "麦克风（WASAPI Capture）",
+        _ => $"指定应用（进程环回，目标={appTarget}）",
+    };
 
     private static string Describe(NAudio.Wave.WaveFormat format)
         => $"{format.SampleRate}Hz / {format.Channels}ch / {format.BitsPerSample}bit / {format.Encoding}";

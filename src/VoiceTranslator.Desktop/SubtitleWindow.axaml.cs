@@ -15,6 +15,13 @@ public partial class SubtitleWindow : Window
 
     private void DragArea_PointerPressed(object? sender, PointerPressedEventArgs e)
     {
+        // 底部按钮上的按下不应被当成拖动起点：事件从按钮冒泡到整块拖动区，
+        // 若不排除会在按下时开始拖窗，按钮的 Click 反而失效。
+        if (e.Source is Button)
+        {
+            return;
+        }
+
         if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
         {
             BeginMoveDrag(e);

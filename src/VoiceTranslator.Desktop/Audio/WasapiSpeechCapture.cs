@@ -4,18 +4,22 @@ using VoiceTranslator.Core.Audio;
 
 namespace VoiceTranslator.Desktop.Audio;
 
-/// <summary>MVP 的两种音源（D-01）：整机系统混音与麦克风；指定应用音源属 M4（FR-106）。</summary>
+/// <summary>音源（D-01）：整机系统混音、麦克风与指定应用（FR-106，M4）；同会话不可切换（FR-103）。</summary>
 internal enum AudioInputSource
 {
     SystemMix,
     Microphone,
+
+    /// <summary>指定应用的进程级环回；设备名由目标进程决定，见 <see cref="ProcessLoopbackCapture"/>。</summary>
+    Application,
 }
 
 /// <summary>
 /// WASAPI 采集入口（docs/音频链路设计.md §1～§3）：默认设备或指定设备、共享模式、环回或麦克风，
 /// 采集回调内完成格式转换并写入统一格式的环形缓冲，不上报阻塞。切句线程从 <see cref="Buffer"/> 取数据。
+/// 指定应用音源走 <see cref="ProcessLoopbackCapture"/>，不经过本类。
 /// </summary>
-internal sealed class WasapiSpeechCapture : IDisposable
+internal sealed class WasapiSpeechCapture : ISpeechCapture
 {
     private readonly MMDeviceEnumerator _enumerator;
     private readonly MMDevice _device;
@@ -32,6 +36,11 @@ internal sealed class WasapiSpeechCapture : IDisposable
     /// <param name="bufferDuration">环形缓冲时长，文档默认 30 秒（§3）。</param>
     public WasapiSpeechCapture(AudioInputSource source, string? deviceName, TimeSpan bufferDuration)
     {
+        if (source == AudioInputSource.Application)
+        {
+            throw new ArgumentException("指定应用音源请使用 ProcessLoopbackCapture。", nameof(source));
+        }
+
         _enumerator = new MMDeviceEnumerator();
         _device = ResolveDevice(source, deviceName);
 

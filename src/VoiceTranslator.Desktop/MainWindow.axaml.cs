@@ -44,6 +44,7 @@ public partial class MainWindow : Window
 
         _viewModel = viewModel;
         viewModel.PropertyChanged += OnViewModelPropertyChanged;
+        Screens.Changed += OnScreensChanged;
         CreateTrayIcon(viewModel);
         StartHotkeyPolling(viewModel);
         SyncTray(viewModel);
@@ -51,6 +52,8 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        Screens.Changed -= OnScreensChanged;
+
         if (_hotkeyTimer is not null)
         {
             _hotkeyTimer.Stop();
@@ -255,6 +258,11 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>
+    /// 浮窗定位（M4 高 DPI / 多显示器）：优先放在主窗口所在屏幕，取不到时退回主屏；
+    /// 用该屏的 WorkingArea（物理像素）与 Scaling 换算逻辑尺寸，并夹在有效工作区内，
+    /// 避免显示器缩放不同或工作区偏移时窗口跑到屏幕外。屏幕参数变化时由 Screens.Changed 重新定位。
+    /// </summary>
     private void PositionSubtitleWindow()
     {
         if (_subtitleWindow is null)
@@ -262,19 +270,28 @@ public partial class MainWindow : Window
             return;
         }
 
-        var screen = Screens.Primary ?? Screens.All.FirstOrDefault();
+        var screen = Screens.ScreenFromWindow(this) ?? Screens.Primary ?? Screens.All.FirstOrDefault();
         if (screen is null)
         {
             return;
         }
 
         var area = screen.WorkingArea;
-        var width = (int)(_subtitleWindow.Width * screen.Scaling);
-        var height = (int)(_subtitleWindow.Height * screen.Scaling);
-        _subtitleWindow.Position = new PixelPoint(
-            area.X + Math.Max(0, (area.Width - width) / 2),
-            area.Y + Math.Max(0, area.Height - height - 48));
+        var width = (int)Math.Ceiling(_subtitleWindow.Width * screen.Scaling);
+        var height = (int)Math.Ceiling(_subtitleWindow.Height * screen.Scaling);
+
+        var x = area.X + Math.Max(0, (area.Width - width) / 2);
+        var y = area.Y + Math.Max(0, area.Height - height - 48);
+
+        // 夹在屏幕工作区内：多显示器排列有负坐标或副屏较小时也不会跑到屏幕外。
+        x = Math.Clamp(x, area.X, Math.Max(area.X, area.X + area.Width - width));
+        y = Math.Clamp(y, area.Y, Math.Max(area.Y, area.Y + area.Height - height));
+
+        _subtitleWindow.Position = new PixelPoint(x, y);
     }
+
+    private void OnScreensChanged(object? sender, EventArgs e) =>
+        Dispatcher.UIThread.Post(PositionSubtitleWindow);
 
     /// <summary>
     /// 全局热键（FR-503）：轮询 GetAsyncKeyState，不依赖窗口焦点。

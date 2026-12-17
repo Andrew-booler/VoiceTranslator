@@ -49,10 +49,11 @@
             <TextBlock Text="{Binding AlertText}" TextWrapping="Wrap" Foreground="#FFFFB4B4" />
         </Border>
 
-        <Expander Grid.Row="4" Header="设置（保存后下次会话生效，FR-603）">
+        <Expander Grid.Row="4" Header="设置（保存后下次会话生效，FR-603）" MaxHeight="400">
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
             <StackPanel Spacing="10" Margin="0,10,0,0">
                 <Grid ColumnDefinitions="120,260,*"
-                      RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto"
+                      RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto"
                       RowSpacing="8"
                       ColumnSpacing="12">
                     <TextBlock Grid.Row="0" Grid.Column="0" Text="音源" VerticalAlignment="Center" />
@@ -110,14 +111,35 @@
                               IsChecked="{Binding SessionLogEnabled, Mode=TwoWay}" />
                     <TextBlock Grid.Row="8" Grid.Column="2" Text="写入用户目录 records，可导出（FR-506）；关闭后不产生文件"
                                VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" />
+
+                    <TextBlock Grid.Row="9" Grid.Column="0" Text="目标应用" VerticalAlignment="Center" />
+                    <Grid Grid.Row="9" Grid.Column="1" ColumnDefinitions="*,Auto">
+                        <ComboBox Grid.Column="0" IsEditable="True" HorizontalAlignment="Stretch"
+                                  ItemsSource="{Binding AppOptions}"
+                                  Text="{Binding TargetApp, Mode=TwoWay}" />
+                        <Button Grid.Column="1" Content="刷新" Margin="8,0,0,0"
+                                Command="{Binding RefreshAppsCommand}" />
+                    </Grid>
+                    <TextBlock Grid.Row="9" Grid.Column="2"
+                               Text="仅音源=指定应用时生效（FR-106）：填进程名或 pid，含其子进程"
+                               VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" />
+
+                    <TextBlock Grid.Row="10" Grid.Column="0" Text="播报时原声" VerticalAlignment="Center" />
+                    <ComboBox Grid.Row="10" Grid.Column="1"
+                              ItemsSource="{Binding DuckingOptions}"
+                              SelectedItem="{Binding DuckingOption, Mode=TwoWay}" />
+                    <TextBlock Grid.Row="10" Grid.Column="2"
+                               Text="Q-06：压低/静音会同步压低环回采集，可能漏识别；保存后下次会话生效"
+                               VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" />
                 </Grid>
 
-                <StackPanel Orientation="Horizontal" Spacing="12">
-                    <Button Content="保存设置" Command="{Binding SaveSettingsCommand}" />
-                    <Button Content="导出最近会话记录…" IsEnabled="{Binding HasRecord}" Click="ExportRecord_Click" />
-                    <TextBlock Text="{Binding SettingsHint}" TextWrapping="Wrap" VerticalAlignment="Center" />
-                </StackPanel>
+                <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="12">
+                    <Button Grid.Column="0" Content="保存设置" Command="{Binding SaveSettingsCommand}" />
+                    <Button Grid.Column="1" Content="导出最近会话记录…" IsEnabled="{Binding HasRecord}" Click="ExportRecord_Click" />
+                    <TextBlock Grid.Column="2" Text="{Binding SettingsHint}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                </Grid>
             </StackPanel>
+            </ScrollViewer>
         </Expander>
 
         <TextBlock Grid.Row="5" Text="{Binding StatusBarText}" FontSize="12" Foreground="#FFB8B8B8" TextWrapping="Wrap" />

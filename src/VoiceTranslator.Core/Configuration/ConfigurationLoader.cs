@@ -117,9 +117,11 @@ public static class ConfigurationLoader
         builder.TtsSpeed = ReadDouble(root, "providers", "tts", "speed") ?? builder.TtsSpeed;
         builder.TtsConcurrency = ReadInt32(root, "providers", "tts", "concurrency") ?? builder.TtsConcurrency;
         builder.OutputDevice = ReadString(root, "audio", "output", "device") ?? builder.OutputDevice;
+        builder.OutputDucking = ReadString(root, "audio", "output", "ducking") ?? builder.OutputDucking;
 
         builder.InputSource = ReadString(root, "audio", "input", "source") ?? builder.InputSource;
         builder.InputDevice = ReadString(root, "audio", "input", "device") ?? builder.InputDevice;
+        builder.InputApp = ReadString(root, "audio", "input", "app") ?? builder.InputApp;
         builder.CaptureBufferSeconds = ReadInt32(root, "audio", "capture", "bufferSeconds") ?? builder.CaptureBufferSeconds;
         builder.VadSpeechThresholdDbfs = ReadDouble(root, "audio", "vad", "speechThresholdDbfs") ?? builder.VadSpeechThresholdDbfs;
         builder.VadEndSilenceMs = ReadInt32(root, "audio", "vad", "endSilenceMs") ?? builder.VadEndSilenceMs;
@@ -253,9 +255,11 @@ public static class ConfigurationLoader
         public ApiKeySource TtsApiKeySource = ApiKeySource.NotConfigured;
 
         public string OutputDevice = string.Empty;
+        public string OutputDucking = AudioOutputConfiguration.DefaultDucking;
 
         public string InputSource = AudioInputConfiguration.DefaultSource;
         public string InputDevice = AudioInputConfiguration.DefaultDevice;
+        public string InputApp = AudioInputConfiguration.DefaultApp;
         public int CaptureBufferSeconds = AudioCaptureConfiguration.DefaultBufferSeconds;
         public double VadSpeechThresholdDbfs = AudioVadConfiguration.DefaultSpeechThresholdDbfs;
         public int VadEndSilenceMs = AudioVadConfiguration.DefaultEndSilenceMs;
@@ -339,6 +343,7 @@ public static class ConfigurationLoader
                     warnings, "audio.output.backlogMaxAudioMs", OutputBacklogMaxAudioMs, 1000, 15000, AudioOutputConfiguration.DefaultBacklogMaxAudioMs),
                 BacklogMaxSegments = InRange(
                     warnings, "audio.output.backlogMaxSegments", OutputBacklogMaxSegments, 1, 10, AudioOutputConfiguration.DefaultBacklogMaxSegments),
+                Ducking = ValidateDucking(warnings),
             };
 
             var echo = new AudioEchoConfiguration
@@ -401,7 +406,7 @@ public static class ConfigurationLoader
                 },
                 Audio = new AudioConfiguration
                 {
-                    Input = new AudioInputConfiguration { Source = inputSource, Device = InputDevice },
+                    Input = new AudioInputConfiguration { Source = inputSource, Device = InputDevice, App = InputApp },
                     Capture = new AudioCaptureConfiguration { BufferSeconds = captureBufferSeconds },
                     Vad = vad,
                     Output = output,
@@ -416,7 +421,24 @@ public static class ConfigurationLoader
             };
         }
 
-        /// <summary>采集音源只接受 system / microphone；app 属 M4，未实现前按未知值回退。</summary>
+        /// <summary>Q-06：播报时处理原声的方式只接受 off / duck / mute；未知值回退 off（不改变现状）。</summary>
+        private string ValidateDucking(List<string> warnings)
+        {
+            var value = (OutputDucking ?? string.Empty).Trim().ToLowerInvariant();
+            if (value is "off" or "duck" or "mute")
+            {
+                return value;
+            }
+
+            if (value.Length > 0)
+            {
+                warnings.Add($"audio.output.ducking 取值为 {OutputDucking}，只支持 off / duck / mute，已回退默认 {AudioOutputConfiguration.DefaultDucking}。");
+            }
+
+            return AudioOutputConfiguration.DefaultDucking;
+        }
+
+        /// <summary>采集音源只接受 system / microphone / app（FR-106）；app 缺目标应用时回退系统混音。</summary>
         private string ValidateInputSource(List<string> warnings)
         {
             if (string.Equals(InputSource, "system", StringComparison.OrdinalIgnoreCase)
@@ -425,7 +447,18 @@ public static class ConfigurationLoader
                 return InputSource.ToLowerInvariant();
             }
 
-            warnings.Add($"audio.input.source 取值为 {InputSource}，只支持 system / microphone，已回退默认 {AudioInputConfiguration.DefaultSource}。");
+            if (string.Equals(InputSource, "app", StringComparison.OrdinalIgnoreCase))
+            {
+                if (string.IsNullOrWhiteSpace(InputApp))
+                {
+                    warnings.Add($"audio.input.source=app 但 audio.input.app 为空，已回退默认 {AudioInputConfiguration.DefaultSource}。");
+                    return AudioInputConfiguration.DefaultSource;
+                }
+
+                return "app";
+            }
+
+            warnings.Add($"audio.input.source 取值为 {InputSource}，只支持 system / microphone / app，已回退默认 {AudioInputConfiguration.DefaultSource}。");
             return AudioInputConfiguration.DefaultSource;
         }
 

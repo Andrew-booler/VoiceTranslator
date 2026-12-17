@@ -2,6 +2,7 @@ using System.Text;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using NAudio.CoreAudioApi;
 using VoiceTranslator.Core.Configuration;
 using VoiceTranslator.Core.Pipeline;
 using VoiceTranslator.Core.Presentation;
@@ -63,6 +64,18 @@ public partial class MainWindowViewModel : ObservableObject
     [ObservableProperty]
     private ChoiceOption _inputSourceOption = new("system", "系统混音（WASAPI Loopback）");
 
+    /// <summary>指定应用音源的目标进程（进程名或 pid，FR-106）；仅音源为 app 时生效。</summary>
+    [ObservableProperty]
+    private string _targetApp = string.Empty;
+
+    /// <summary>当前有音频会话的进程名（下拉候选，可在下拉里手填其它进程）。</summary>
+    [ObservableProperty]
+    private IReadOnlyList<string> _appOptions = Array.Empty<string>();
+
+    /// <summary>Q-06：播报译文时对原声的处理方式（off / duck / mute），默认 off。</summary>
+    [ObservableProperty]
+    private ChoiceOption _duckingOption = new("off", "不处理（原声与译文叠加）");
+
     [ObservableProperty]
     private ChoiceOption _languageOption = new("zh", "中 → 英");
 
@@ -104,6 +117,14 @@ public partial class MainWindowViewModel : ObservableObject
         {
             new ChoiceOption("system", "系统混音（WASAPI Loopback）"),
             new ChoiceOption("microphone", "麦克风（WASAPI Capture）"),
+            new ChoiceOption("app", "指定应用（进程环回）"),
+        };
+
+        DuckingOptions = new[]
+        {
+            new ChoiceOption("off", "不处理（原声与译文叠加）"),
+            new ChoiceOption("duck", "压低原声（端点 -12dB）"),
+            new ChoiceOption("mute", "静音原声（端点静音）"),
         };
         LanguageOptions = new[]
         {
@@ -118,12 +139,15 @@ public partial class MainWindowViewModel : ObservableObject
         };
 
         InputSourceOption = Find(InputSourceOptions, _configuration.Audio.Input.Source);
+        TargetApp = _configuration.Audio.Input.App;
+        RefreshAppOptions();
         LanguageOption = Find(LanguageOptions, _configuration.Ui.SourceLanguage.ToConfigurationValue());
         SubtitleModeOption = Find(SubtitleModeOptions, _configuration.Ui.Subtitles.ToConfigurationValue());
         Volume = _configuration.Audio.Output.Volume;
         Mute = _configuration.Audio.Output.Mute;
         EchoEnabled = _configuration.Audio.Echo.Enabled;
         SpeakOutput = _configuration.Audio.Output.Speak;
+        DuckingOption = Find(DuckingOptions, _configuration.Audio.Output.Ducking);
         SessionLogEnabled = _configuration.Ui.SessionLog;
         SpeechThresholdDbfs = _configuration.Audio.Vad.SpeechThresholdDbfs;
         EndSilenceMs = _configuration.Audio.Vad.EndSilenceMs;
@@ -142,6 +166,9 @@ public partial class MainWindowViewModel : ObservableObject
     }
 
     public IReadOnlyList<ChoiceOption> InputSourceOptions { get; }
+
+    /// <summary>Q-06 原声处理选项（off / duck / mute）。</summary>
+    public IReadOnlyList<ChoiceOption> DuckingOptions { get; }
 
     public IReadOnlyList<ChoiceOption> LanguageOptions { get; }
 
@@ -251,18 +278,62 @@ public partial class MainWindowViewModel : ObservableObject
         StatusText = "已停止";
     }
 
+    /// <summary>枚举当前有音频会话的进程名，供「指定应用」下拉选择（FR-106）。</summary>
+    public void RefreshAppOptions()
+    {
+        try
+        {
+            using var enumerator = new MMDeviceEnumerator();
+            using var device = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+            var sessions = device.AudioSessionManager.Sessions;
+            var names = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            for (var index = 0; index < sessions.Count; index++)
+            {
+                try
+                {
+                    var processId = (int)sessions[index].GetProcessID;
+                    if (processId <= 0)
+                    {
+                        continue;
+                    }
+
+                    using var process = System.Diagnostics.Process.GetProcessById(processId);
+                    if (!string.IsNullOrWhiteSpace(process.ProcessName))
+                    {
+                        names.Add(process.ProcessName);
+                    }
+                }
+                catch (Exception)
+                {
+                    // 会话对应的进程可能已退出，跳过即可。
+                }
+            }
+
+            AppOptions = names.ToArray();
+        }
+        catch (Exception)
+        {
+            // 没有渲染设备或会话枚举失败时保持空候选，不影响其它设置。
+            AppOptions = Array.Empty<string>();
+        }
+    }
+
+    [RelayCommand]
+    private void RefreshApps() => RefreshAppOptions();
+
     [RelayCommand]
     private void SaveSettings()
     {
         var audio = _configuration.Audio with
         {
-            Input = _configuration.Audio.Input with { Source = InputSourceOption.Value },
+            Input = _configuration.Audio.Input with { Source = InputSourceOption.Value, App = TargetApp.Trim() },
             Vad = _configuration.Audio.Vad with
             {
                 SpeechThresholdDbfs = SpeechThresholdDbfs,
                 EndSilenceMs = (int)Math.Round(EndSilenceMs),
             },
-            Output = _configuration.Audio.Output with { Volume = Volume, Mute = Mute, Speak = SpeakOutput },
+            Output = _configuration.Audio.Output with { Volume = Volume, Mute = Mute, Speak = SpeakOutput, Ducking = DuckingOption.Value },
             Echo = _configuration.Audio.Echo with { Enabled = EchoEnabled },
         };
         var ui = _configuration.Ui with

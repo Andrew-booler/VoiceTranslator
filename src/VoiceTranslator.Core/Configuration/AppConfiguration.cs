@@ -120,11 +120,19 @@ public sealed record AudioInputConfiguration
 
     public const string DefaultDevice = "";
 
-    /// <summary>system（系统混音）/ microphone（麦克风）；M4 起增加 app。</summary>
+    public const string DefaultApp = "";
+
+    /// <summary>system（系统混音）/ microphone（麦克风）/ app（指定应用的进程级环回，FR-106）。</summary>
     public string Source { get; init; } = DefaultSource;
 
     /// <summary>设备友好名；空串表示跟随系统默认设备。</summary>
     public string Device { get; init; } = DefaultDevice;
+
+    /// <summary>
+    /// 指定应用的进程名（如 msedge）或 pid；仅 <see cref="Source"/> 为 app 时生效。
+    /// 进程环回包含目标进程树（含其子进程），见 docs/音频链路设计.md §1。
+    /// </summary>
+    public string App { get; init; } = DefaultApp;
 }
 
 /// <summary>采集缓冲配置，键名前缀 audio.capture（docs/音频链路设计.md §3）。</summary>
@@ -196,6 +204,15 @@ public sealed record AudioOutputConfiguration
 
     /// <summary>待播段数上限，下次会话生效（FR-404）。</summary>
     public int BacklogMaxSegments { get; init; } = DefaultBacklogMaxSegments;
+
+    public const string DefaultDucking = "off";
+
+    /// <summary>
+    /// Q-06：播报译文时如何处理原声——off（不处理，原声与译文叠加，默认）/ duck（端点音量压到 25%）/
+    /// mute（端点静音）。注意系统混音音源采集的是端点混音，压低会同步压低环回采集到的原声
+    /// （M3-4 实测：端点静音时环回仍有回调但采集到静音），可能漏识别；下次会话生效。
+    /// </summary>
+    public string Ducking { get; init; } = DefaultDucking;
 }
 
 /// <summary>回声抑制配置，键名前缀 audio.echo（docs/音频链路设计.md §6、§8）。</summary>
