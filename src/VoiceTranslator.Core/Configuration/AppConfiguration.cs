@@ -1,3 +1,5 @@
+using VoiceTranslator.Core.Pipeline;
+
 namespace VoiceTranslator.Core.Configuration;
 
 /// <summary>
@@ -224,12 +226,108 @@ public sealed record AudioConfiguration
     public AudioEchoConfiguration Echo { get; init; } = new();
 }
 
+/// <summary>字幕显示模式（D-05、FR-505、Q-06）：关闭 / 仅译文 / 双语。默认仅译文。</summary>
+public enum SubtitleMode
+{
+    /// <summary>不显示字幕。</summary>
+    Off,
+
+    /// <summary>只显示译文（Q-06 定稿默认值）。</summary>
+    TranslationOnly,
+
+    /// <summary>原文与译文同时显示。</summary>
+    Bilingual,
+}
+
+public static class SubtitleModeExtensions
+{
+    public static string ToDisplayName(this SubtitleMode mode) => mode switch
+    {
+        SubtitleMode.Off => "关闭",
+        SubtitleMode.TranslationOnly => "仅译文",
+        SubtitleMode.Bilingual => "双语",
+        _ => "仅译文",
+    };
+
+    /// <summary>写回配置文件时使用的取值。</summary>
+    public static string ToConfigurationValue(this SubtitleMode mode) => mode switch
+    {
+        SubtitleMode.Off => "off",
+        SubtitleMode.TranslationOnly => "translation",
+        SubtitleMode.Bilingual => "bilingual",
+        _ => "translation",
+    };
+
+    public static bool TryParse(string? value, out SubtitleMode mode)
+    {
+        switch (value?.Trim().ToLowerInvariant())
+        {
+            case "off":
+                mode = SubtitleMode.Off;
+                return true;
+            case "translation":
+            case "translated":
+            case "only-translation":
+                mode = SubtitleMode.TranslationOnly;
+                return true;
+            case "bilingual":
+            case "both":
+                mode = SubtitleMode.Bilingual;
+                return true;
+            default:
+                mode = SubtitleMode.TranslationOnly;
+                return false;
+        }
+    }
+}
+
+/// <summary>界面偏好配置，键名前缀 ui（D-05、FR-505、Q-06）。</summary>
+public sealed record UiConfiguration
+{
+    public const SubtitleMode DefaultSubtitles = SubtitleMode.TranslationOnly;
+
+    public const Language DefaultSourceLanguage = Language.Zh;
+
+    /// <summary>字幕显示模式，下次会话生效（FR-505）。</summary>
+    public SubtitleMode Subtitles { get; init; } = DefaultSubtitles;
+
+    /// <summary>源语言，决定固定语言对（中→英 / 英→中）；下次会话生效（D-04）。</summary>
+    public Language SourceLanguage { get; init; } = DefaultSourceLanguage;
+}
+
+public static class LanguageConfigurationExtensions
+{
+    public static string ToConfigurationValue(this Language language) => language == Language.En ? "en" : "zh";
+
+    public static bool TryParse(string? value, out Language language)
+    {
+        switch (value?.Trim().ToLowerInvariant())
+        {
+            case "zh":
+            case "zh-cn":
+            case "chinese":
+                language = Language.Zh;
+                return true;
+            case "en":
+            case "en-us":
+            case "english":
+                language = Language.En;
+                return true;
+            default:
+                language = Language.Zh;
+                return false;
+        }
+    }
+}
+
 /// <summary>应用配置快照。只承载已确认的配置键（模型与供应商 §5.1），不含任何真实密钥。</summary>
 public sealed record AppConfiguration
 {
     public ProvidersConfiguration Providers { get; init; } = new();
 
     public AudioConfiguration Audio { get; init; } = new();
+
+    public UiConfiguration Ui { get; init; } = new();
 
     /// <summary>全部取内置默认值，用于配置文件缺失或损坏时的回退。</summary>
     public static AppConfiguration Default { get; } = new();

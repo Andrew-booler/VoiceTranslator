@@ -2,6 +2,7 @@ using System.Diagnostics;
 using VoiceTranslator.Core.Audio;
 using VoiceTranslator.Core.Configuration;
 using VoiceTranslator.Core.Pipeline;
+using VoiceTranslator.Core.Presentation;
 using VoiceTranslator.Core.Providers;
 using VoiceTranslator.Desktop.Audio;
 
@@ -41,9 +42,18 @@ internal sealed record VoiceSessionSnapshot
 
     public long SubmittedSegments { get; init; }
 
+    /// <summary>尚未到终态的段数（运行中可读）。</summary>
+    public int PendingSegments { get; init; }
+
     public long UnsubmittedDropped { get; init; }
 
     public IReadOnlyList<Segment> Segments { get; init; } = Array.Empty<Segment>();
+
+    /// <summary>段的只读投影，界面轮询字幕与状态取用（避免直接读可变对象）。</summary>
+    public IReadOnlyList<SegmentSummary> SegmentSummaries { get; init; } = Array.Empty<SegmentSummary>();
+
+    /// <summary>当前处于熔断暂停期的阶段（FR-507）；无暂停时为空。</summary>
+    public IReadOnlyList<StagePause> Pauses { get; init; } = Array.Empty<StagePause>();
 
     public int EchoSuppressedCount { get; init; }
 
@@ -162,6 +172,13 @@ internal sealed class VoiceSession : IAsyncDisposable
 
     /// <summary>停止后的统计快照；运行中为 null。</summary>
     public VoiceSessionSnapshot? FinalSnapshot { get; private set; }
+
+    /// <summary>
+    /// 取当前快照（M3 界面轮询用）：运行中即时采样，停止后返回 <see cref="FinalSnapshot"/>。
+    /// 快照中的段列表为不可变投影，可在采集/管线继续运行时安全读取。
+    /// </summary>
+    public VoiceSessionSnapshot? CaptureSnapshot()
+        => _running ? BuildSnapshot(_feed, _player?.IsReleased ?? false) : FinalSnapshot;
 
     /// <summary>启动会话：打开设备、建立管线与播放线程，开始连续采集（重复调用无副作用）。</summary>
     public void Start()
@@ -402,6 +419,19 @@ internal sealed class VoiceSession : IAsyncDisposable
     {
         var scheduler = _scheduler;
         var queue = _queue;
+        var segments = scheduler?.Segments ?? Array.Empty<Segment>();
+        var pauses = new List<StagePause>();
+
+        if (scheduler is not null)
+        {
+            foreach (var stage in new[] { PipelineStage.Recognition, PipelineStage.Translation, PipelineStage.Synthesis })
+            {
+                if (scheduler.TryGetStagePause(stage, out var remaining))
+                {
+                    pauses.Add(new StagePause(stage.ToDisplayName(), remaining));
+                }
+            }
+        }
 
         return new VoiceSessionSnapshot
         {
@@ -421,8 +451,22 @@ internal sealed class VoiceSession : IAsyncDisposable
             ChannelEvicted = feed?.EvictedSegments ?? 0,
             RecentEvicted = feed?.RecentEvicted ?? Array.Empty<Segment>(),
             SubmittedSegments = Interlocked.Read(ref _submitted),
+            PendingSegments = scheduler?.PendingCount ?? 0,
             UnsubmittedDropped = Interlocked.Read(ref _unsubmittedDropped),
-            Segments = scheduler?.Segments ?? Array.Empty<Segment>(),
+            Segments = segments,
+            SegmentSummaries = segments
+                .Select(segment => new SegmentSummary(
+                    segment.Id,
+                    segment.State,
+                    segment.SourceText,
+                    segment.TranslatedText,
+                    segment.DropReason,
+                    segment.DropDetail,
+                    segment.Latency,
+                    segment.PcmStart,
+                    segment.PcmEnd))
+                .ToArray(),
+            Pauses = pauses,
             EchoSuppressedCount = scheduler?.EchoSuppressedCount ?? 0,
             EchoSuppressedByStrategy = scheduler?.EchoSuppressedByStrategy
                 ?? new Dictionary<EchoSuppressionStrategy, int>(),

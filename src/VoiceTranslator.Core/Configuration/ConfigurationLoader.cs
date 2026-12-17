@@ -139,6 +139,9 @@ public static class ConfigurationLoader
         builder.EchoTextSimilarityThreshold = ReadDouble(root, "audio", "echo", "textSimilarityThreshold") ?? builder.EchoTextSimilarityThreshold;
         builder.EchoTextLookbackMs = ReadInt32(root, "audio", "echo", "textLookbackMs") ?? builder.EchoTextLookbackMs;
 
+        builder.UiSubtitles = ReadString(root, "ui", "subtitles") ?? builder.UiSubtitles;
+        builder.UiSourceLanguage = ReadString(root, "ui", "sourceLanguage") ?? builder.UiSourceLanguage;
+
         ApplyApiKey(ReadString(root, "providers", "asr", "apiKey"), layer, ref builder.AsrApiKey, ref builder.AsrApiKeySource);
         ApplyApiKey(ReadString(root, "providers", "mt", "apiKey"), layer, ref builder.MtApiKey, ref builder.MtApiKeySource);
         ApplyApiKey(ReadString(root, "providers", "tts", "apiKey"), layer, ref builder.TtsApiKey, ref builder.TtsApiKeySource);
@@ -270,6 +273,9 @@ public static class ConfigurationLoader
         public double EchoTextSimilarityThreshold = AudioEchoConfiguration.DefaultTextSimilarityThreshold;
         public int EchoTextLookbackMs = AudioEchoConfiguration.DefaultTextLookbackMs;
 
+        public string UiSubtitles = UiConfiguration.DefaultSubtitles.ToConfigurationValue();
+        public string UiSourceLanguage = UiConfiguration.DefaultSourceLanguage.ToConfigurationValue();
+
         public AppConfiguration Build(List<string> warnings)
         {
             var speed = TtsSpeed;
@@ -343,6 +349,22 @@ public static class ConfigurationLoader
                     warnings, "audio.echo.textLookbackMs", EchoTextLookbackMs, 1000, 60000, AudioEchoConfiguration.DefaultTextLookbackMs),
             };
 
+            var subtitles = UiConfiguration.DefaultSubtitles;
+            if (!SubtitleModeExtensions.TryParse(UiSubtitles, out subtitles))
+            {
+                warnings.Add(
+                    $"ui.subtitles 取值为 {UiSubtitles}，只支持 off / translation / bilingual，"
+                    + $"已回退默认 {UiConfiguration.DefaultSubtitles.ToConfigurationValue()}。");
+            }
+
+            var sourceLanguage = UiConfiguration.DefaultSourceLanguage;
+            if (!LanguageConfigurationExtensions.TryParse(UiSourceLanguage, out sourceLanguage))
+            {
+                warnings.Add(
+                    $"ui.sourceLanguage 取值为 {UiSourceLanguage}，只支持 zh / en，"
+                    + $"已回退默认 {UiConfiguration.DefaultSourceLanguage.ToConfigurationValue()}。");
+            }
+
             return new AppConfiguration
             {
                 Providers = new ProvidersConfiguration
@@ -379,6 +401,11 @@ public static class ConfigurationLoader
                     Vad = vad,
                     Output = output,
                     Echo = echo,
+                },
+                Ui = new UiConfiguration
+                {
+                    Subtitles = subtitles,
+                    SourceLanguage = sourceLanguage,
                 },
             };
         }

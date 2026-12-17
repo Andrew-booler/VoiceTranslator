@@ -1,5 +1,6 @@
 using VoiceTranslator.Core.Audio;
 using VoiceTranslator.Core.Configuration;
+using VoiceTranslator.Core.Pipeline;
 
 namespace VoiceTranslator.Core.Tests;
 
@@ -287,6 +288,39 @@ public sealed class ConfigurationLoaderTests : IDisposable
         {
             Assert.Contains(result.Warnings, warning => warning.Contains(key, StringComparison.Ordinal));
         }
+    }
+
+    [Fact]
+    public void Ui_Defaults_Match_Q06_Translation_Only()
+    {
+        var ui = Load().Configuration.Ui;
+
+        Assert.Equal(SubtitleMode.TranslationOnly, ui.Subtitles);
+        Assert.Equal(Language.Zh, ui.SourceLanguage);
+    }
+
+    [Fact]
+    public void Ui_Keys_Are_Read_From_Base_File()
+    {
+        WriteFile(BasePath, """{ "ui": { "subtitles": "bilingual", "sourceLanguage": "en" } }""");
+
+        var ui = Load().Configuration.Ui;
+
+        Assert.Equal(SubtitleMode.Bilingual, ui.Subtitles);
+        Assert.Equal(Language.En, ui.SourceLanguage);
+    }
+
+    [Fact]
+    public void Invalid_Ui_Values_Fall_Back_With_Warnings()
+    {
+        WriteFile(BasePath, """{ "ui": { "subtitles": "karaoke", "sourceLanguage": "fr" } }""");
+
+        var result = Load();
+
+        Assert.Equal(SubtitleMode.TranslationOnly, result.Configuration.Ui.Subtitles);
+        Assert.Equal(Language.Zh, result.Configuration.Ui.SourceLanguage);
+        Assert.Contains(result.Warnings, warning => warning.Contains("ui.subtitles", StringComparison.Ordinal));
+        Assert.Contains(result.Warnings, warning => warning.Contains("ui.sourceLanguage", StringComparison.Ordinal));
     }
 
     [Fact]
