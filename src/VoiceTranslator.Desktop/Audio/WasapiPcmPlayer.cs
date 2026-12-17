@@ -12,10 +12,16 @@ namespace VoiceTranslator.Desktop.Audio;
 /// 既可由 <see cref="PlaybackPump"/> 按帧调用 <see cref="Write"/>（M2-5 起的正式播放路径），
 /// 也可由诊断入口整段 <see cref="Enqueue"/>（合成音、计时探针）。
 /// </summary>
-internal sealed class WasapiPcmPlayer : IDisposable, IPlaybackSink
+internal sealed class WasapiPcmPlayer : IDisposable, IPlaybackSink, IAudioOutputLatency
 {
     /// <summary>空闲释放设备的默认时长（30s）：既能让出被独占的设备，又不至于每段都重建连接。</summary>
     public static readonly TimeSpan DefaultIdleTimeout = TimeSpan.FromSeconds(30);
+
+    /// <summary>共享模式设备缓冲（创建 <see cref="WasapiPlayer"/> 时以 100ms 延迟构建），即写入到出声的固定延迟。</summary>
+    public static readonly TimeSpan DefaultOutputLatency = TimeSpan.FromMilliseconds(100);
+
+    /// <inheritdoc />
+    public TimeSpan OutputLatency => DefaultOutputLatency;
 
     private readonly object _sync = new();
     private readonly MMDeviceEnumerator _enumerator = new();

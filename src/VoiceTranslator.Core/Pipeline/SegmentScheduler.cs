@@ -14,7 +14,8 @@ namespace VoiceTranslator.Core.Pipeline;
 /// 取到某段第一个数据帧（<see cref="PlaybackFrame.IsSegmentFirst"/>）时调用 <see cref="NotifySegmentPlaying"/>，
 /// 写完该段末帧（<see cref="PlaybackFrame.IsSegmentEnd"/>）后调用 <see cref="NotifySegmentPlayed"/>。
 /// 两个通知分别对应 SL 终点（首帧送入输出设备）与段的 Completed（docs/音频链路设计.md §5），
-/// 同时以**实际出队时刻**登记该段的播放区间，供回声抑制策略 ① 判定（docs/翻译流水线设计.md §1.5）。
+/// 同时以**预计可听时刻**登记该段的播放区间，供回声抑制策略 ① 判定（docs/翻译流水线设计.md §1.5）：
+/// 可听时刻 = 写入时刻 + 设备缓冲与输出延迟，播放侧由 <see cref="PlaybackPump"/> 换算后传入。
 /// </summary>
 public sealed class SegmentScheduler : IAsyncDisposable
 {
@@ -211,9 +212,12 @@ public sealed class SegmentScheduler : IAsyncDisposable
 
     /// <summary>
     /// 播放侧取到某段第一个数据帧并送入输出设备后调用：记录 SL 终点并登记该段播放起点。
-    /// 起点按**实际出队时刻**取，不能取合成完成时刻——积压会让播放延后（docs/音频链路设计.md §6）。
+    /// SL 始终取**写入设备**的会话时刻（需求 §2 的口径）；回声抑制的播放起点取
+    /// <paramref name="audibleAt"/>（该帧预计可听时刻），避免把设备缓冲与输出延迟漏在窗口外（D-17）。
     /// </summary>
-    public bool NotifySegmentPlaying(string segmentId)
+    /// <param name="segmentId">段 id。</param>
+    /// <param name="audibleAt">首帧预计可听时刻（会话时钟）；为 null 时退回写入时刻（无输出延迟信息的调用方）。</param>
+    public bool NotifySegmentPlaying(string segmentId, TimeSpan? audibleAt = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(segmentId);
 
@@ -228,6 +232,7 @@ public sealed class SegmentScheduler : IAsyncDisposable
             var now = _clock();
             feed.Segment.Advance(SegmentState.Playing, now);
             feed.PlaybackStartedAt = now;
+            feed.PlaybackAudibleStart = audibleAt ?? now;
 
             if (_echoSuppressor is not null)
             {
@@ -236,8 +241,8 @@ public sealed class SegmentScheduler : IAsyncDisposable
                 started = new PlaybackRecord(
                     feed.Segment.SourceText ?? string.Empty,
                     feed.Segment.TranslatedText ?? string.Empty,
-                    now,
-                    now);
+                    feed.PlaybackAudibleStart.Value,
+                    feed.PlaybackAudibleStart.Value);
             }
         }
 
@@ -249,8 +254,11 @@ public sealed class SegmentScheduler : IAsyncDisposable
         return true;
     }
 
-    /// <summary>播放侧写完某段最后一帧后调用：段进入 Completed、记录结束时刻，并登记完整播放区间。</summary>
-    public bool NotifySegmentPlayed(string segmentId)
+    /// <summary>
+    /// 播放侧写完某段最后一帧后调用：段进入 Completed、记录结束时刻，并登记完整播放区间。
+    /// 区间终点取 <paramref name="audibleAt"/>（末帧播完的可听时刻），保证窗口覆盖到真实出声结束。
+    /// </summary>
+    public bool NotifySegmentPlayed(string segmentId, TimeSpan? audibleAt = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(segmentId);
 
@@ -267,13 +275,12 @@ public sealed class SegmentScheduler : IAsyncDisposable
 
             if (_echoSuppressor is not null)
             {
-                // 终点取「末帧写入输出设备」的时刻；末帧真正播完还差一帧长与设备缓冲（约 100ms），
-                // 由策略 ① 的 500ms 尾保护带覆盖，故不在此处附加补偿。
+                // 终点取「末帧播完」的可听时刻；首帧起点的可听时间在 NotifySegmentPlaying 已登记。
                 completed = new PlaybackRecord(
                     feed.Segment.SourceText ?? string.Empty,
                     feed.Segment.TranslatedText ?? string.Empty,
-                    feed.PlaybackStartedAt ?? now,
-                    now);
+                    feed.PlaybackAudibleStart ?? feed.PlaybackStartedAt ?? now,
+                    audibleAt ?? now);
             }
 
             SettleLocked(feed);
@@ -738,6 +745,9 @@ public sealed class SegmentScheduler : IAsyncDisposable
 
         /// <summary>该段首帧送入输出设备的会话时刻（播放起点），由播放侧通知写入。</summary>
         public TimeSpan? PlaybackStartedAt { get; set; }
+
+        /// <summary>该段首帧的预计可听时刻（回声抑制播放窗口的起点，含设备缓冲与输出延迟）。</summary>
+        public TimeSpan? PlaybackAudibleStart { get; set; }
 
         public Task? Task { get; set; }
     }

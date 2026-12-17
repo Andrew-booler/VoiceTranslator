@@ -216,8 +216,9 @@ internal sealed class VoiceSession : IAsyncDisposable
             _pump = new PlaybackPump(
                 _queue,
                 _player,
-                segmentId => _scheduler.NotifySegmentPlaying(segmentId),
-                segmentId => _scheduler.NotifySegmentPlayed(segmentId));
+                (segmentId, audibleAt) => _scheduler.NotifySegmentPlaying(segmentId, audibleAt),
+                (segmentId, audibleEnd) => _scheduler.NotifySegmentPlayed(segmentId, audibleEnd),
+                clock: () => _clock.Elapsed);
             _pumpTask = _pump.RunAsync(token);
 
             _captureThread = new Thread(() => CaptureLoop(_feed, capture, token))

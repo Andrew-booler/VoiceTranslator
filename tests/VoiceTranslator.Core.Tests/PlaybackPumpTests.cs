@@ -22,8 +22,8 @@ public sealed class PlaybackPumpTests
         var pump = new PlaybackPump(
             queue,
             sink,
-            id => { lock (firstFrames) { firstFrames.Add(id); } },
-            id => { lock (endFrames) { endFrames.Add(id); } },
+            (id, _) => { lock (firstFrames) { firstFrames.Add(id); } },
+            (id, _) => { lock (endFrames) { endFrames.Add(id); } },
             deviceBuffer: TimeSpan.FromMilliseconds(20),
             tickMilliseconds: 5);
 
@@ -54,8 +54,8 @@ public sealed class PlaybackPumpTests
         var pump = new PlaybackPump(
             queue,
             sink,
-            id => { lock (firstFrames) { firstFrames.Add(id); } },
-            id => { lock (endFrames) { endFrames.Add(id); } },
+            (id, _) => { lock (firstFrames) { firstFrames.Add(id); } },
+            (id, _) => { lock (endFrames) { endFrames.Add(id); } },
             deviceBuffer: TimeSpan.FromMilliseconds(20),
             tickMilliseconds: 5);
 

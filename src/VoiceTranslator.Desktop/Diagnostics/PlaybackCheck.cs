@@ -45,8 +45,8 @@ internal static class PlaybackCheck
         var pump = new PlaybackPump(
             queue,
             player,
-            segmentId => scheduler.NotifySegmentPlaying(segmentId),
-            segmentId => scheduler.NotifySegmentPlayed(segmentId));
+            (segmentId, _) => scheduler.NotifySegmentPlaying(segmentId),
+            (segmentId, _) => scheduler.NotifySegmentPlayed(segmentId));
         var pumpTask = pump.RunAsync(pumpStop.Token);
 
         // 段 1：按配置音量播放。

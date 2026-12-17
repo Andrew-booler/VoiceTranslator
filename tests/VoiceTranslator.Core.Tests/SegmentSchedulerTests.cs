@@ -334,6 +334,39 @@ public sealed class SegmentSchedulerTests
     }
 
     [Fact]
+    public async Task Playback_Record_Uses_Audible_Times_When_Provided()
+    {
+        var queue = GenerousQueue();
+        var spy = new SpyEchoSuppressor(_ => EchoDecision.Accept);
+        await using var scheduler = new SegmentScheduler(
+            new ProbeRecognizer(finishDelayMs: 5),
+            new ProbeTranslator(5, null),
+            new ISpeechSynthesizer[] { new ProbeSynthesizer(_ => 4, frameDelayMs: 1) },
+            queue,
+            echoSuppressor: spy);
+
+        var segment = NewSegment(1);
+        scheduler.Submit(segment, Audio(1));
+
+        var firstFrame = await WaitForFirstFrameAsync(queue);
+        var audibleStart = scheduler.Now + TimeSpan.FromMilliseconds(120);
+        Assert.True(scheduler.NotifySegmentPlaying(firstFrame.SegmentId, audibleStart));
+
+        // SL 仍按写入设备的时刻打点，不被可听时刻污染。
+        Assert.NotNull(segment.FirstPlaybackFrameSubmittedAt);
+        Assert.True(segment.FirstPlaybackFrameSubmittedAt < audibleStart);
+        Assert.Equal(audibleStart, spy.Recordings[^1].StartAt);
+
+        var audibleEnd = audibleStart + TimeSpan.FromSeconds(1);
+        Assert.True(scheduler.NotifySegmentPlayed(firstFrame.SegmentId, audibleEnd));
+
+        var record = spy.Recordings[^1];
+        Assert.Equal(audibleStart, record.StartAt);
+        Assert.Equal(audibleEnd, record.EndAt);
+        Assert.True(record.EndAt > segment.EndedAt, "播放区间终点应晚于写入设备的结束时刻（含输出延迟）。");
+    }
+
+    [Fact]
     public async Task Dispose_Drops_Pending_Segments_As_Session_Stopped()
     {
         var recognizer = new ProbeRecognizer(finishDelayMs: 5_000);

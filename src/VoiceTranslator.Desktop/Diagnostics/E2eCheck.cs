@@ -79,8 +79,8 @@ internal static class E2eCheck
         var pump = new PlaybackPump(
             queue,
             new TeeSink(player, translatedPcm),
-            segmentId => scheduler.NotifySegmentPlaying(segmentId),
-            segmentId => scheduler.NotifySegmentPlayed(segmentId));
+            (segmentId, _) => scheduler.NotifySegmentPlaying(segmentId),
+            (segmentId, _) => scheduler.NotifySegmentPlayed(segmentId));
         var pumpTask = pump.RunAsync(pumpStop.Token);
 
         var results = new List<Segment>();

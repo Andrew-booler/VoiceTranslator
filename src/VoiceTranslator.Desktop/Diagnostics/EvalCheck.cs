@@ -119,8 +119,8 @@ internal static class EvalCheck
             var pump = new PlaybackPump(
                 queue,
                 sink,
-                segmentId => scheduler.NotifySegmentPlaying(segmentId),
-                segmentId => scheduler.NotifySegmentPlayed(segmentId));
+                (segmentId, _) => scheduler.NotifySegmentPlaying(segmentId),
+                (segmentId, _) => scheduler.NotifySegmentPlayed(segmentId));
 
             var pumpTask = pump.RunAsync(pumpStop.Token);
             try

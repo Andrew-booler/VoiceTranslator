@@ -30,7 +30,11 @@ internal static class SessionCheck
 
     public static async Task<int> RunAsync(AppConfiguration configuration, string[] args)
     {
-        var (seconds, real) = ParseArguments(args);
+        var (seconds, real, mute) = ParseArguments(args);
+        var sessionConfiguration = mute
+            ? configuration with { Audio = configuration.Audio with { Output = configuration.Audio.Output with { Mute = true } } }
+            : configuration;
+        configuration = sessionConfiguration;
         var audio = configuration.Audio;
         var echoEnabled = audio.Echo.Enabled;
 
@@ -38,7 +42,9 @@ internal static class SessionCheck
         Console.WriteLine($"[session] 模式：{(real ? "真实供应商（会联网并计费）" : "全部替身（无声、无网络）")}；"
                           + $"音源={audio.Input.Source}，采集缓冲 {audio.Capture.BufferSeconds}s，VAD endSilence={audio.Vad.EndSilenceMs}ms/"
                           + $"first={audio.Vad.FirstSegmentEndSilenceMs}ms/max={audio.Vad.MaxSegmentMs}ms/preRoll={audio.Vad.PreRollMs}ms");
-        Console.WriteLine($"[session] 输出：volume={audio.Output.Volume}，mute={audio.Output.Mute}，待播上限 {audio.Output.BacklogMaxAudioMs}ms/段 "
+        Console.WriteLine($"[session] 输出：volume={audio.Output.Volume}，mute={audio.Output.Mute}"
+                          + $"{(mute ? "（--mute：诊断强制静音，播放队列照常消费）" : string.Empty)}"
+                          + $"，待播上限 {audio.Output.BacklogMaxAudioMs}ms/段 "
                           + $"（{audio.Output.BacklogMaxSegments} 段）；回声抑制={echoEnabled}；"
                           + $"providers.tts.concurrency={configuration.Providers.Tts.Concurrency}");
 
@@ -336,10 +342,11 @@ internal static class SessionCheck
         return false;
     }
 
-    private static (int Seconds, bool Real) ParseArguments(string[] args)
+    private static (int Seconds, bool Real, bool Mute) ParseArguments(string[] args)
     {
         var seconds = 10;
         var real = false;
+        var mute = false;
 
         foreach (var argument in args.Skip(1))
         {
@@ -347,14 +354,19 @@ internal static class SessionCheck
             {
                 real = true;
             }
+            else if (argument.Equals("--mute", StringComparison.OrdinalIgnoreCase))
+            {
+                // 诊断用：静音输出但照常写设备、照常消费播放队列，用于把播放负载压满（FR-404）。
+                mute = true;
+            }
             else if (int.TryParse(argument, out var value))
             {
-                // 上限放到 10 分钟：真实语音长会话（边播边说的回声叠加、积压与内存趋势）需要跑完一段完整音频。
-                seconds = Math.Clamp(value, 5, 600);
+                // 上限放到 30 分钟：真实语音长会话（边播边说的回声叠加、积压与内存趋势）需要跑完整段音频。
+                seconds = Math.Clamp(value, 5, 1800);
             }
         }
 
-        return (seconds, real);
+        return (seconds, real, mute);
     }
 
     private static Uri ResolveEndpoint(string endpoint, Uri fallback) =>
