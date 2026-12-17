@@ -738,7 +738,8 @@ internal sealed class VoiceSession : IAsyncDisposable
                     segment.DropDetail,
                     segment.Latency,
                     segment.PcmStart,
-                    segment.PcmEnd))
+                    segment.PcmEnd,
+                    segment.TranslationCompletedAt is { } translatedAt ? translatedAt - segment.PcmEnd : null))
                 .ToArray(),
             Pauses = pauses,
             EchoSuppressedCount = scheduler?.EchoSuppressedCount ?? 0,

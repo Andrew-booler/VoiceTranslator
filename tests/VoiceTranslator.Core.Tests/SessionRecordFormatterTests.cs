@@ -56,8 +56,8 @@ public sealed class SessionRecordFormatterTests
         Assert.Equal(3, rows.Length); // 列名 + 2 段
         Assert.Contains("Hello", rows[1], StringComparison.Ordinal);
         Assert.Contains("1.250\t2.500", rows[1], StringComparison.Ordinal);
-        Assert.Contains("\tCompleted\t\t你好\tHello\t850", rows[1], StringComparison.Ordinal);
-        Assert.Contains("\tDropped\tEchoSuppressed\t回声\t\t", rows[2], StringComparison.Ordinal);
+        Assert.Contains("\t完成\t\t你好\tHello\t850", rows[1], StringComparison.Ordinal);
+        Assert.Contains("\t丢弃\t回声过滤\t回声\t\t", rows[2], StringComparison.Ordinal);
     }
 
     [Fact]
@@ -84,6 +84,6 @@ public sealed class SessionRecordFormatterTests
 
         var row = tsv.Split('\n', StringSplitOptions.RemoveEmptyEntries).Last();
         Assert.Equal(8, row.Split('\t').Length);
-        Assert.Contains("\tDropped\tEmptyText\t\t\t", row, StringComparison.Ordinal);
+        Assert.Contains("\t丢弃\t无有效文本\t\t\t", row, StringComparison.Ordinal);
     }
 }

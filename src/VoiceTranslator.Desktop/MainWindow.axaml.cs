@@ -3,7 +3,9 @@ using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using Avalonia.Layout;
 using Avalonia.Markup.Xaml;
+using Avalonia.Media;
 using Avalonia.Platform;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
@@ -34,30 +36,123 @@ public partial class MainWindow : Window
     /// <summary>托盘菜单「退出」是明确要退出，此时不再拦截关闭。</summary>
     private bool _allowClose;
 
-    /// <summary>上次因会话在运行而拦下关闭的时刻；30 秒内再关闭一次即强制退出（Q：关闭即退出）。</summary>
+    /// <summary>上次因会话在运行而拦下关闭的时刻；30 秒内再关闭一次即强制退出。</summary>
     private DateTimeOffset? _closeBlockedAt;
+
+    /// <summary>确认框已打开时不再重复弹（避免连点关闭叠出多个对话框）。</summary>
+    private bool _exitDialogOpen;
 
     public MainWindow() => AvaloniaXamlLoader.Load(this);
 
     /// <summary>
-    /// 关闭即退出：会话运行时先拦一次并给出明确提示（隐藏窗口时用户看不到提示，所以托盘「退出」不拦），
-    /// 用户按提示先停止会话；若确实要立刻退出，30 秒内再关闭一次即可。
+    /// 关闭即退出：会话运行时先把关闭拦下并**立即弹出确认框**（不再依赖告警区，用户不会以为死机），
+    /// 确认框里写明「30 秒内再次关闭可强制退出」；确认后退，取消则留在界面。
     /// </summary>
     protected override void OnClosing(WindowClosingEventArgs e)
     {
-        if (!_allowClose && _viewModel is { IsRunning: true } viewModel)
+        if (_allowClose || _viewModel is not { IsRunning: true })
         {
-            var now = DateTimeOffset.Now;
-            if (_closeBlockedAt is not { } blocked || (now - blocked).TotalSeconds >= 30)
-            {
-                e.Cancel = true;
-                _closeBlockedAt = now;
-                viewModel.NotifyExitWhileRunning();
-                return;
-            }
+            base.OnClosing(e);
+            return;
         }
 
-        base.OnClosing(e);
+        var now = DateTimeOffset.Now;
+        if (_closeBlockedAt is { } blocked && (now - blocked).TotalSeconds < 30)
+        {
+            // 已经提示过，用户在 30 秒内再次关闭：按提示强制退出。
+            _allowClose = true;
+            base.OnClosing(e);
+            return;
+        }
+
+        e.Cancel = true;
+        _closeBlockedAt = now;
+        _ = ConfirmExitWhileRunningAsync();
+    }
+
+    /// <summary>会话运行中的退出确认：两个按钮，取消留在界面；确认后不再拦截。</summary>
+    private async Task ConfirmExitWhileRunningAsync()
+    {
+        if (_exitDialogOpen)
+        {
+            return;
+        }
+
+        _exitDialogOpen = true;
+        try
+        {
+            var confirmed = false;
+            var dialog = new Window
+            {
+                Title = "退出确认",
+                Width = 460,
+                SizeToContent = SizeToContent.Height,
+                CanResize = false,
+                ShowInTaskbar = false,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                Background = new SolidColorBrush(Color.Parse("#FF1E1E1E")),
+            };
+
+            var confirmButton = new Button
+            {
+                Content = "仍然退出",
+                HorizontalAlignment = HorizontalAlignment.Right,
+            };
+            confirmButton.Click += (_, _) =>
+            {
+                confirmed = true;
+                dialog.Close();
+            };
+
+            var cancelButton = new Button
+            {
+                Content = "继续使用",
+                HorizontalAlignment = HorizontalAlignment.Right,
+            };
+            cancelButton.Click += (_, _) => dialog.Close();
+
+            dialog.Content = new StackPanel
+            {
+                Margin = new Thickness(20),
+                Spacing = 12,
+                Children =
+                {
+                    new TextBlock
+                    {
+                        Text = "会话正在运行，关闭窗口会直接退出程序，本次内容可能丢失。",
+                        TextWrapping = TextWrapping.Wrap,
+                        FontSize = 14,
+                        Foreground = Brushes.White,
+                    },
+                    new TextBlock
+                    {
+                        Text = "建议先点「停止会话」再关闭。若必须立刻退出，点「仍然退出」，"
+                             + "或 30 秒内再关闭一次窗口即可强制退出。",
+                        TextWrapping = TextWrapping.Wrap,
+                        FontSize = 12,
+                        Foreground = new SolidColorBrush(Color.Parse("#FFB8B8B8")),
+                    },
+                    new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        HorizontalAlignment = HorizontalAlignment.Right,
+                        Spacing = 10,
+                        Children = { cancelButton, confirmButton },
+                    },
+                },
+            };
+
+            await dialog.ShowDialog(this).ConfigureAwait(true);
+            if (confirmed)
+            {
+                _allowClose = true;
+                Close();
+            }
+        }
+        finally
+        {
+            _exitDialogOpen = false;
+        }
     }
 
     protected override void OnOpened(EventArgs e)
@@ -232,6 +327,12 @@ public partial class MainWindow : Window
         {
             SyncTray(viewModel);
         }
+
+        if (e.PropertyName == nameof(MainWindowViewModel.SubtitleText))
+        {
+            // 加固：曾有反馈「浮窗里文本已有但屏幕不重绘」，字幕变化时主动请求一次重绘。
+            _subtitleWindow?.InvalidateVisual();
+        }
     }
 
     private void ToggleMainWindowVisibility()
@@ -263,8 +364,12 @@ public partial class MainWindow : Window
             }
 
             _subtitleWindow = new SubtitleWindow { DataContext = viewModel };
+
+            // 加固：曾有反馈「浮窗里文本已有但屏幕不重绘」，这里在字幕变化时主动请求一次重绘。
+            viewModel.PropertyChanged += OnViewModelPropertyChanged;
             _subtitleWindow.Closed += (_, _) =>
             {
+                viewModel.PropertyChanged -= OnViewModelPropertyChanged;
                 _subtitleWindow = null;
                 if (_viewModel is { } current)
                 {

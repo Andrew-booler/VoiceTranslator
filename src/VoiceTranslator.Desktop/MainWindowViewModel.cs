@@ -25,7 +25,6 @@ public partial class MainWindowViewModel : ObservableObject
     private AppConfiguration _configuration;
     private VoiceSession? _session;
     private string? _startupAlert;
-    private string? _closeBlockedAlert;
     private DateTimeOffset _sessionStartedAt;
     private bool _sessionLogActive;
     private bool _sessionSpeak;
@@ -112,12 +111,31 @@ public partial class MainWindowViewModel : ObservableObject
     [ObservableProperty]
     private bool _hasSessionSummary;
 
+    /// <summary>保存成功的顶栏确认文案（改设置即清除，避免一直挂着「已保存」）。</summary>
+    [ObservableProperty]
+    private string _saveConfirmationText = string.Empty;
+
+    [ObservableProperty]
+    private bool _hasSaveConfirmation;
+
+    /// <summary>最近一次会话记录的文件名（路径太长，界面只显示文件名，完整路径用「打开文件夹」查看）。</summary>
+    [ObservableProperty]
+    private string _recordFileName = string.Empty;
+
+    /// <summary>设置区「高级（一般不用改）」是否展开（用复选框控制，避免嵌套折叠面板点不开）。</summary>
+    [ObservableProperty]
+    private bool _showAdvancedSettings;
+
     /// <summary>字幕区空状态占位：没有字幕时告诉用户现在在等什么。</summary>
     [ObservableProperty]
     private string _subtitlePlaceholder = "还没有字幕：点「开始会话」开始监听。";
 
     [ObservableProperty]
     private bool _showSubtitlePlaceholder = true;
+
+    /// <summary>字幕浮窗用的空状态文案（比主窗口更短）。</summary>
+    [ObservableProperty]
+    private string _floatingPlaceholder = "暂无字幕";
 
     [ObservableProperty]
     private bool _sessionLogEnabled = true;
@@ -265,6 +283,8 @@ public partial class MainWindowViewModel : ObservableObject
         }
 
         HasUnsavedChanges = true;
+        HasSaveConfirmation = false;
+        SaveConfirmationText = string.Empty;
         SettingsHint = "有未保存的更改：点「保存设置」后生效（音量与静音已即时生效）。";
     }
 
@@ -276,6 +296,7 @@ public partial class MainWindowViewModel : ObservableObject
         SubtitlePlaceholder = IsRunning
             ? "正在监听：听到一句话后，这里会出现译文。"
             : "还没有字幕：点「开始会话」开始监听。";
+        FloatingPlaceholder = IsRunning ? "正在监听…" : "暂无字幕";
     }
 
     [RelayCommand]
@@ -314,7 +335,6 @@ public partial class MainWindowViewModel : ObservableObject
             HasMuteHint = false;
             HasSessionSummary = false;
             SessionSummaryText = string.Empty;
-            _closeBlockedAlert = null;
             SetAlert(_startupAlert);
             IsRunning = true;
             CanStart = false;
@@ -376,16 +396,7 @@ public partial class MainWindowViewModel : ObservableObject
         RefreshSubtitlePlaceholder();
     }
 
-    /// <summary>运行中拦截关闭窗口：说清「关闭即退出」以及怎样安全退出（见 MainWindow 的关闭处理）。</summary>
-    public void NotifyExitWhileRunning()
-    {
-        // 存一份：300ms 的轮询会用健康度告警覆盖告警区，这里要让关闭提示持续可见直到下次开始会话。
-        _closeBlockedAlert = "会话正在运行：关闭窗口会直接退出程序，本次内容可能丢失，已先拦下这一次。"
-            + "请先点「停止会话」再关闭；若必须立刻退出，30 秒内再关闭一次即可强制退出。";
-        SetAlert(_closeBlockedAlert);
-    }
-
-    /// <summary>停止后的本次会话小结（Q-14）：段数、停止时丢段、最后一句是否补成段、记录路径。</summary>
+    /// <summary>停止后的本次会话小结（Q-14）：段数、停止时丢段、最后一句是否补成段、记录文件名。</summary>
     private static string BuildSessionSummary(VoiceSessionSnapshot snapshot, string? recordPath)
     {
         var total = snapshot.SegmentSummaries.Count;
@@ -406,7 +417,46 @@ public partial class MainWindowViewModel : ObservableObject
         }
 
         return string.Join("；", parts) + "。\n"
-            + (recordPath is not null ? $"会话记录已保存：{recordPath}" : "本次没有保存会话记录（可在设置里打开「停止时保存会话记录」）。");
+            + (recordPath is not null
+                ? $"会话记录已保存：{Path.GetFileName(recordPath)}（点「打开记录文件夹」查看）"
+                : "本次没有保存会话记录（可在设置里打开「停止时保存会话记录」）。");
+    }
+
+    /// <summary>打开最近一次会话记录所在文件夹并选中该文件（路径太长，界面只显示文件名）。</summary>
+    [RelayCommand]
+    private void OpenRecordFolder()
+    {
+        if (LastRecordPath is { } path)
+        {
+            RevealInExplorer(path);
+        }
+    }
+
+    /// <summary>打开用户配置文件所在文件夹（保存提示里不再直接显示长路径）。</summary>
+    [RelayCommand]
+    private void OpenConfigFolder()
+    {
+        var directory = Path.GetDirectoryName(_loadResult.UserConfigurationPath);
+        if (!string.IsNullOrEmpty(directory))
+        {
+            RevealInExplorer(directory);
+        }
+    }
+
+    private void RevealInExplorer(string path)
+    {
+        try
+        {
+            var arguments = File.Exists(path) ? $"/select,\"{path}\"" : $"\"{path}\"";
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", arguments)
+            {
+                UseShellExecute = true,
+            });
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or IOException)
+        {
+            SetAlert($"打开文件夹失败：{ex.Message}");
+        }
     }
 
     /// <summary>枚举当前有音频会话的进程名，供「指定应用」下拉选择（FR-106）。</summary>
@@ -479,7 +529,9 @@ public partial class MainWindowViewModel : ObservableObject
         {
             UserSettingsStore.Save(_loadResult.UserConfigurationPath, _configuration);
             HasUnsavedChanges = false;
-            SettingsHint = $"已保存，下次开始会话生效。配置文件：{_loadResult.UserConfigurationPath}";
+            SaveConfirmationText = "已保存，下次开始会话生效";
+            HasSaveConfirmation = true;
+            SettingsHint = "已保存，下次开始会话生效。";
             StatusBarText = BuildStatusBar(_session?.CaptureSnapshot(), IsRunning);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
@@ -567,7 +619,7 @@ public partial class MainWindowViewModel : ObservableObject
                 : null,
         };
 
-        SetAlert(SessionHealthText.Alert(health) ?? snapshot.CaptureRecoveryHint ?? _closeBlockedAlert ?? _startupAlert);
+        SetAlert(SessionHealthText.Alert(health) ?? snapshot.CaptureRecoveryHint ?? _startupAlert);
     }
 
     private string BuildStatusBar(VoiceSessionSnapshot? snapshot, bool running)
@@ -584,8 +636,15 @@ public partial class MainWindowViewModel : ObservableObject
                 + $"｜音量 {Volume * 100:F0}%{(Mute ? "（静音）" : string.Empty)}{ChannelBiasText}";
         }
 
-        var latest = snapshot.SegmentSummaries.LastOrDefault(segment => segment.Latency is not null);
-        var latency = latest?.Latency is { } value ? $"{value.TotalMilliseconds:F0}ms" : "无";
+        var latest = snapshot.SegmentSummaries.LastOrDefault(
+            segment => segment.Latency is not null || segment.TranslationLatency is not null);
+        // 不播报模式没有播放打点（SL 恒为 null），改用「段结束 → 译文产出」作为最近延迟，避免一直显示「无」。
+        var latency = latest switch
+        {
+            { Latency: { } sl } => $"{sl.TotalMilliseconds:F0}ms（到首帧播出）",
+            { TranslationLatency: { } translated } => $"{translated.TotalMilliseconds:F0}ms（到译文产出）",
+            _ => "—",
+        };
         var device = string.IsNullOrWhiteSpace(snapshot.CaptureDevice) ? "（启动中）" : snapshot.CaptureDevice;
         var state = snapshot.Failure is not null ? "异常" : running ? "正在监听" : "已停止";
         var elapsed = running
@@ -677,7 +736,8 @@ public partial class MainWindowViewModel : ObservableObject
 
             LastRecordPath = path;
             HasRecord = true;
-            SettingsHint = $"会话记录已保存：{path}";
+            RecordFileName = Path.GetFileName(path);
+            SettingsHint = $"会话记录已保存：{RecordFileName}";
             return path;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

@@ -14,20 +14,33 @@
         WindowStartupLocation="Manual"
         Background="#F0000000">
     <Grid RowDefinitions="*,Auto" Margin="18" PointerPressed="DragArea_PointerPressed">
-        <ScrollViewer VerticalScrollBarVisibility="Auto">
-            <TextBlock Text="{Binding SubtitleText}"
-                       Foreground="White"
-                       FontSize="26"
-                       LineHeight="38"
-                       TextWrapping="Wrap" />
-        </ScrollViewer>
+        <!-- 字幕区：Panel 给 ScrollViewer 一个确定视口，避免文本在某些布局下量成 0 高度而不绘制 -->
+        <Panel Grid.Row="0">
+            <ScrollViewer HorizontalScrollBarVisibility="Disabled"
+                          VerticalScrollBarVisibility="Auto">
+                <TextBlock Text="{Binding SubtitleText}"
+                           Foreground="White"
+                           FontSize="26"
+                           LineHeight="38"
+                           TextWrapping="Wrap" />
+            </ScrollViewer>
+            <TextBlock Text="{Binding FloatingPlaceholder}"
+                       IsVisible="{Binding ShowSubtitlePlaceholder}"
+                       Foreground="#FF9A9A9A"
+                       FontSize="18"
+                       TextWrapping="Wrap"
+                       TextAlignment="Center"
+                       HorizontalAlignment="Center"
+                       VerticalAlignment="Center"
+                       IsHitTestVisible="False" />
+        </Panel>
 
         <Grid Grid.Row="1" ColumnDefinitions="*,Auto" Margin="0,10,0,0">
             <TextBlock Text="拖动移动 · Ctrl+Alt+S 开始/停止 · Ctrl+Alt+M 静音 · Ctrl+Alt+H 显示/隐藏主窗口"
                        FontSize="12"
                        Foreground="#FFC8C8C8"
                        VerticalAlignment="Center"
-                       TextWrapping="Wrap" />
+                       TextTrimming="CharacterEllipsis" />
             <Button Grid.Column="1"
                     Content="隐藏浮窗"
                     Click="Hide_Click"

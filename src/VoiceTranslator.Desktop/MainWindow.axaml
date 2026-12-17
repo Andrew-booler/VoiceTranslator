@@ -43,6 +43,11 @@
                                Foreground="#FFFFC94D"
                                FontSize="12"
                                VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding SaveConfirmationText}"
+                               IsVisible="{Binding HasSaveConfirmation}"
+                               Foreground="#FF7BD88F"
+                               FontSize="12"
+                               VerticalAlignment="Center" />
                     <Button Content="保存设置" Command="{Binding SaveSettingsCommand}" />
                 </StackPanel>
             </Grid>
@@ -87,7 +92,7 @@
             <TextBlock Text="{Binding AlertText}" TextWrapping="Wrap" Foreground="#FFFFB4B4" />
         </Border>
 
-        <!-- 停止后的本次会话小结（段数 / 停止时丢段 / 记录路径） -->
+        <!-- 停止后的本次会话小结（段数 / 停止时丢段 / 记录文件名 + 打开文件夹入口） -->
         <Border Grid.Row="5"
                 IsVisible="{Binding HasSessionSummary}"
                 Background="#1420A020"
@@ -95,7 +100,18 @@
                 BorderThickness="1"
                 CornerRadius="6"
                 Padding="10">
-            <TextBlock Text="{Binding SessionSummaryText}" TextWrapping="Wrap" Foreground="#FFC8E6C8" />
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                <TextBlock Grid.Column="0"
+                           Text="{Binding SessionSummaryText}"
+                           TextWrapping="Wrap"
+                           Foreground="#FFC8E6C8"
+                           VerticalAlignment="Center" />
+                <Button Grid.Column="1"
+                        Content="打开记录文件夹"
+                        IsVisible="{Binding HasRecord}"
+                        Command="{Binding OpenRecordFolderCommand}"
+                        VerticalAlignment="Top" />
+            </Grid>
         </Border>
 
         <Expander Grid.Row="6" Header="设置（点「保存设置」后生效，下次开始会话时应用）" MaxHeight="380">
@@ -148,7 +164,10 @@
                                    VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" TextWrapping="Wrap" />
                     </Grid>
 
-                    <Expander Header="高级（一般不用改）">
+                    <CheckBox Content="高级（一般不用改）"
+                              IsChecked="{Binding ShowAdvancedSettings, Mode=TwoWay}" />
+
+                    <StackPanel Spacing="10" IsVisible="{Binding ShowAdvancedSettings}">
                         <Grid ColumnDefinitions="150,260,*"
                               RowDefinitions="Auto,Auto,Auto,Auto,Auto"
                               RowSpacing="8"
@@ -195,12 +214,13 @@
                                        Text="把译文只放到一侧，方便与原声区分；建议戴耳机。单声道设备会自动退化为正常输出"
                                        VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" TextWrapping="Wrap" />
                         </Grid>
-                    </Expander>
+                    </StackPanel>
 
-                    <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="12">
+                    <Grid ColumnDefinitions="Auto,Auto,Auto,*" ColumnSpacing="12">
                         <Button Grid.Column="0" Content="保存设置" Command="{Binding SaveSettingsCommand}" />
                         <Button Grid.Column="1" Content="导出最近会话记录…" IsEnabled="{Binding HasRecord}" Click="ExportRecord_Click" />
-                        <TextBlock Grid.Column="2" Text="{Binding SettingsHint}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                        <Button Grid.Column="2" Content="打开配置文件夹" Command="{Binding OpenConfigFolderCommand}" />
+                        <TextBlock Grid.Column="3" Text="{Binding SettingsHint}" TextWrapping="Wrap" VerticalAlignment="Center" />
                     </Grid>
                 </StackPanel>
             </ScrollViewer>
