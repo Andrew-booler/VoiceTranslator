@@ -58,7 +58,7 @@ public partial class MainWindowViewModel : ObservableObject
     private string _muteHintText = "系统静音：采集到的是静音，翻译暂时没有输出（会话仍在运行）。请取消系统静音，或打开字幕/会话记录查看已有内容。";
 
     [ObservableProperty]
-    private string _settingsHint = "设置保存后写入用户配置，下次会话生效（FR-603）；字幕模式切换对之后到达的字幕立即生效。";
+    private string _settingsHint = "音量/静音立即生效；其余设置保存后下次会话生效（FR-603）。字幕模式切换对之后到达的字幕立即生效。";
 
     [ObservableProperty]
     private ChoiceOption _inputSourceOption = new("system", "系统混音（WASAPI Loopback）");
@@ -150,8 +150,18 @@ public partial class MainWindowViewModel : ObservableObject
     /// <summary>最近一次自动保存的会话记录路径；为空时导出按钮禁用。</summary>
     public string? LastRecordPath { get; private set; }
 
+    /// <summary>热键/托盘用：按当前状态开始或停止会话。</summary>
+    public Task ToggleSessionAsync() => IsRunning ? StopAsync() : StartAsync();
+
+    /// <summary>热键/托盘用：切换静音，运行中立即作用于播放器（FR-403、FR-503）。</summary>
+    public void ToggleMute() => Mute = !Mute;
+
+    partial void OnVolumeChanged(double value) => _session?.SetOutputVolume(value);
+
+    partial void OnMuteChanged(bool value) => _session?.SetOutputMute(value);
+
     [RelayCommand]
-    private async Task StartAsync()
+    public async Task StartAsync()
     {
         if (IsRunning)
         {
@@ -209,7 +219,7 @@ public partial class MainWindowViewModel : ObservableObject
     }
 
     [RelayCommand]
-    private async Task StopAsync()
+    public async Task StopAsync()
     {
         if (!IsRunning)
         {
@@ -334,7 +344,7 @@ public partial class MainWindowViewModel : ObservableObject
         var health = new SessionHealth
         {
             // 只给可读摘要，不回显密钥（NFR-08）。
-            FailureMessage = snapshot.Failure is { } failure ? $"{failure.GetType().Name}: {failure.Message}" : null,
+            FailureMessage = snapshot.Failure is { } failure ? ProviderErrorText.Describe(failure) : null,
             Pauses = snapshot.Pauses,
             NoAudioInput = running && snapshot.Elapsed > TimeSpan.FromSeconds(3) && snapshot.CaptureCallbacks == 0,
         };
@@ -353,7 +363,8 @@ public partial class MainWindowViewModel : ObservableObject
 
         if (snapshot is null)
         {
-            return $"{keys}\n状态：空闲｜模式：{speak}｜音源：{InputSourceOption}｜语言：{LanguageOption}｜字幕：{SubtitleModeOption}";
+            return $"{keys}\n状态：空闲｜模式：{speak}｜音源：{InputSourceOption}｜语言：{LanguageOption}｜字幕：{SubtitleModeOption}"
+                + $"｜音量 {Volume * 100:F0}%{(Mute ? "（静音）" : string.Empty)}";
         }
 
         var latest = snapshot.SegmentSummaries.LastOrDefault(segment => segment.Latency is not null);
@@ -363,12 +374,24 @@ public partial class MainWindowViewModel : ObservableObject
         var elapsed = running
             ? $"{snapshot.Elapsed.TotalSeconds:F0}s"
             : $"（时长 {snapshot.Elapsed.TotalSeconds:F0}s）";
+        var lastFailure = snapshot.SegmentSummaries.LastOrDefault(
+            segment => segment.DropReason is SegmentDropReason.RecognitionFailed
+                or SegmentDropReason.TranslationFailed
+                or SegmentDropReason.SynthesisFailed);
+        var failureLine = lastFailure is null
+            ? string.Empty
+            : $"\n最近失败：{Truncate(ProviderErrorText.DescribeDetail(lastFailure.DropDetail) ?? "未知失败", 80)}";
 
         return keys
-            + $"\n状态：{state} {elapsed}｜模式：{speak}｜音源：{snapshot.InputSource}｜采集设备：{device}｜最近 SL：{latency}"
+            + $"\n状态：{state} {elapsed}｜模式：{speak}｜音源：{snapshot.InputSource}｜采集设备：{device}"
+            + $"｜音量 {Volume * 100:F0}%{(Mute ? "（静音）" : string.Empty)}｜最近 SL：{latency}"
             + $"\n计数：提交 {snapshot.SubmittedSegments} / 在飞 {snapshot.PendingSegments} / 回声命中 {snapshot.EchoSuppressedCount}"
-            + $" / 积压丢弃 {snapshot.BacklogDrops} / 阶段暂停丢弃 {snapshot.StagePausedDrops} / 通道未提交丢弃 {snapshot.UnsubmittedDropped}";
+            + $" / 积压丢弃 {snapshot.BacklogDrops} / 阶段暂停丢弃 {snapshot.StagePausedDrops} / 通道未提交丢弃 {snapshot.UnsubmittedDropped}"
+            + failureLine;
     }
+
+    private static string Truncate(string text, int max) =>
+        text.Length <= max ? text : text[..max] + "…";
 
     private bool HasAllApiKeys()
     {

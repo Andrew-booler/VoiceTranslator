@@ -20,6 +20,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <AvaloniaResource Include="Assets\tray.ico" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- 只含键名与空值；真实密钥放 %APPDATA%\VoiceTranslator\appsettings.Local.json 或环境变量（NFR-08） -->
     <None Update="appsettings.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

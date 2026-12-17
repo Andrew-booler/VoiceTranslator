@@ -12,7 +12,12 @@
         <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="10">
             <Button Content="开始会话" Command="{Binding StartCommand}" IsEnabled="{Binding CanStart}" />
             <Button Content="停止会话" Command="{Binding StopCommand}" IsEnabled="{Binding CanStop}" />
+            <Button Content="字幕浮窗" Click="ToggleSubtitleWindow_Click" />
             <TextBlock Text="{Binding StatusText}" VerticalAlignment="Center" FontWeight="SemiBold" />
+            <TextBlock Text="热键 Ctrl+Alt+S / M / H"
+                       VerticalAlignment="Center"
+                       FontSize="11"
+                       Foreground="#FF9A9A9A" />
         </StackPanel>
 
         <Border Grid.Row="1" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="8" Padding="14">

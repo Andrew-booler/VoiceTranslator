@@ -170,6 +170,12 @@ internal sealed class VoiceSession : IAsyncDisposable
     /// <summary>已提交到管线的段数（运行中可读，用于进度打印）。</summary>
     public long SubmittedSegments => Interlocked.Read(ref _submitted);
 
+    /// <summary>运行中改播放音量（FR-403）：0～1，立即生效；未启动或已停止时忽略。</summary>
+    public void SetOutputVolume(double volume) => _player?.Volume = volume;
+
+    /// <summary>运行中改静音（FR-403）：立即生效，仍照常消费播放队列；未启动或已停止时忽略。</summary>
+    public void SetOutputMute(bool mute) => _player?.Mute = mute;
+
     /// <summary>尚未到终态的段数。</summary>
     public int PendingSegments => _scheduler?.PendingCount ?? 0;
 

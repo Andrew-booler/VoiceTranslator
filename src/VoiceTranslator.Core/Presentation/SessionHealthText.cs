@@ -36,7 +36,7 @@ public static class SessionHealthText
         {
             parts.Add(
                 $"{pause.Stage}阶段暂停（FR-507）：连续失败触发熔断，剩余 {Math.Max(0, pause.Remaining.TotalSeconds):F0}s，"
-                + "期间新段直接跳过，恢复后只处理新段。");
+                + "期间新段直接跳过，恢复后只处理新段；请检查网络、密钥或额度。");
         }
 
         if (health.NoAudioInput)
