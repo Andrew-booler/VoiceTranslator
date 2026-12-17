@@ -26,19 +26,34 @@
             </ScrollViewer>
             <TextBlock Text="{Binding FloatingPlaceholder}"
                        IsVisible="{Binding ShowSubtitlePlaceholder}"
-                       Foreground="#FF9A9A9A"
+                       Foreground="#FFF2F2F2"
                        FontSize="18"
                        TextWrapping="Wrap"
                        TextAlignment="Center"
                        HorizontalAlignment="Center"
                        VerticalAlignment="Center"
                        IsHitTestVisible="False" />
+
+            <!-- 停止后保留字幕内容，同时给出「会话已停止」标记，避免误以为还在监听 -->
+            <Border IsVisible="{Binding FloatingStoppedVisible}"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Top"
+                    Background="#CC3A3A3A"
+                    BorderBrush="#66FFD980"
+                    BorderThickness="1"
+                    CornerRadius="4"
+                    Padding="8,2"
+                    IsHitTestVisible="False">
+                <TextBlock Text="会话已停止"
+                           FontSize="12"
+                           Foreground="#FFFFD980" />
+            </Border>
         </Panel>
 
         <Grid Grid.Row="1" ColumnDefinitions="*,Auto" Margin="0,10,0,0">
             <TextBlock Text="拖动移动 · Ctrl+Alt+S 开始/停止 · Ctrl+Alt+M 静音 · Ctrl+Alt+H 显示/隐藏主窗口"
-                       FontSize="12"
-                       Foreground="#FFC8C8C8"
+                       FontSize="13"
+                       Foreground="#FFF0F0F0"
                        VerticalAlignment="Center"
                        TextTrimming="CharacterEllipsis" />
             <Button Grid.Column="1"

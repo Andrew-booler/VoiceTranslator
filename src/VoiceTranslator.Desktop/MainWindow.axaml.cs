@@ -106,7 +106,7 @@ public partial class MainWindow : Window
 
             var cancelButton = new Button
             {
-                Content = "继续使用",
+                Content = "取消关闭（继续运行）",
                 HorizontalAlignment = HorizontalAlignment.Right,
             };
             cancelButton.Click += (_, _) => dialog.Close();
@@ -127,7 +127,7 @@ public partial class MainWindow : Window
                     new TextBlock
                     {
                         Text = "建议先点「停止会话」再关闭。若必须立刻退出，点「仍然退出」，"
-                             + "或 30 秒内再关闭一次窗口即可强制退出。",
+                             + "或 30 秒内再关闭一次窗口即可强制退出；点「取消关闭」则继续运行。",
                         TextWrapping = TextWrapping.Wrap,
                         FontSize = 12,
                         Foreground = new SolidColorBrush(Color.Parse("#FFB8B8B8")),
@@ -332,6 +332,15 @@ public partial class MainWindow : Window
         {
             // 加固：曾有反馈「浮窗里文本已有但屏幕不重绘」，字幕变化时主动请求一次重绘。
             _subtitleWindow?.InvalidateVisual();
+        }
+
+        if (e.PropertyName == nameof(MainWindowViewModel.ShowAdvancedSettings) && viewModel.ShowAdvancedSettings)
+        {
+            // 展开高级项后把它滚进可视区：新展开的内容在设置区下方，容易落在可视范围外。
+            // 等 IsVisible 生效、布局完成后再滚动，否则 BringIntoView 用的是旧布局。
+            Dispatcher.UIThread.Post(
+                () => AdvancedSettingsPanel?.BringIntoView(),
+                DispatcherPriority.Loaded);
         }
     }
 

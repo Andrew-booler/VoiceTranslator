@@ -137,6 +137,10 @@ public partial class MainWindowViewModel : ObservableObject
     [ObservableProperty]
     private string _floatingPlaceholder = "暂无字幕";
 
+    /// <summary>字幕浮窗的「会话已停止」标记：停止后保留字幕内容，同时明确告知已不再监听。</summary>
+    [ObservableProperty]
+    private bool _floatingStoppedVisible;
+
     [ObservableProperty]
     private bool _sessionLogEnabled = true;
 
@@ -297,6 +301,7 @@ public partial class MainWindowViewModel : ObservableObject
             ? "正在监听：听到一句话后，这里会出现译文。"
             : "还没有字幕：点「开始会话」开始监听。";
         FloatingPlaceholder = IsRunning ? "正在监听…" : "暂无字幕";
+        FloatingStoppedVisible = !IsRunning && !empty;
     }
 
     [RelayCommand]
@@ -419,7 +424,9 @@ public partial class MainWindowViewModel : ObservableObject
         return string.Join("；", parts) + "。\n"
             + (recordPath is not null
                 ? $"会话记录已保存：{Path.GetFileName(recordPath)}（点「打开记录文件夹」查看）"
-                : "本次没有保存会话记录（可在设置里打开「停止时保存会话记录」）。");
+                : total == 0
+                    ? "本次没有识别到字幕，未生成会话记录。"
+                    : "本次没有保存会话记录（可在设置里打开「停止时保存会话记录」）。");
     }
 
     /// <summary>打开最近一次会话记录所在文件夹并选中该文件（路径太长，界面只显示文件名）。</summary>
@@ -711,6 +718,12 @@ public partial class MainWindowViewModel : ObservableObject
     private string? TryWriteSessionRecord(VoiceSessionSnapshot snapshot)
     {
         if (!_sessionLogActive)
+        {
+            return null;
+        }
+
+        // 空会话（0 段字幕）不生成文件：没有内容可回看，也不该在记录目录里留下空文件。
+        if (snapshot.SegmentSummaries.Count == 0)
         {
             return null;
         }

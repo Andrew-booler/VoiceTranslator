@@ -167,7 +167,7 @@
                     <CheckBox Content="高级（一般不用改）"
                               IsChecked="{Binding ShowAdvancedSettings, Mode=TwoWay}" />
 
-                    <StackPanel Spacing="10" IsVisible="{Binding ShowAdvancedSettings}">
+                    <StackPanel x:Name="AdvancedSettingsPanel" Spacing="10" IsVisible="{Binding ShowAdvancedSettings}">
                         <Grid ColumnDefinitions="150,260,*"
                               RowDefinitions="Auto,Auto,Auto,Auto,Auto"
                               RowSpacing="8"
