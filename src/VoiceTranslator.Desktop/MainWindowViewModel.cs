@@ -1,3 +1,4 @@
+using System.Text;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -22,6 +23,9 @@ public partial class MainWindowViewModel : ObservableObject
     private AppConfiguration _configuration;
     private VoiceSession? _session;
     private string? _startupAlert;
+    private DateTimeOffset _sessionStartedAt;
+    private bool _sessionLogActive;
+    private bool _sessionSpeak;
 
     [ObservableProperty]
     private bool _isRunning;
@@ -48,6 +52,12 @@ public partial class MainWindowViewModel : ObservableObject
     private bool _hasAlert;
 
     [ObservableProperty]
+    private bool _hasMuteHint;
+
+    [ObservableProperty]
+    private string _muteHintText = "系统静音：采集到的是静音，翻译暂时没有输出（会话仍在运行）。请取消系统静音，或打开字幕/会话记录查看已有内容。";
+
+    [ObservableProperty]
     private string _settingsHint = "设置保存后写入用户配置，下次会话生效（FR-603）；字幕模式切换对之后到达的字幕立即生效。";
 
     [ObservableProperty]
@@ -67,6 +77,15 @@ public partial class MainWindowViewModel : ObservableObject
 
     [ObservableProperty]
     private bool _echoEnabled = true;
+
+    [ObservableProperty]
+    private bool _speakOutput = true;
+
+    [ObservableProperty]
+    private bool _sessionLogEnabled = true;
+
+    [ObservableProperty]
+    private bool _hasRecord;
 
     [ObservableProperty]
     private double _speechThresholdDbfs = -45;
@@ -104,6 +123,8 @@ public partial class MainWindowViewModel : ObservableObject
         Volume = _configuration.Audio.Output.Volume;
         Mute = _configuration.Audio.Output.Mute;
         EchoEnabled = _configuration.Audio.Echo.Enabled;
+        SpeakOutput = _configuration.Audio.Output.Speak;
+        SessionLogEnabled = _configuration.Ui.SessionLog;
         SpeechThresholdDbfs = _configuration.Audio.Vad.SpeechThresholdDbfs;
         EndSilenceMs = _configuration.Audio.Vad.EndSilenceMs;
 
@@ -125,6 +146,9 @@ public partial class MainWindowViewModel : ObservableObject
     public IReadOnlyList<ChoiceOption> LanguageOptions { get; }
 
     public IReadOnlyList<ChoiceOption> SubtitleModeOptions { get; }
+
+    /// <summary>最近一次自动保存的会话记录路径；为空时导出按钮禁用。</summary>
+    public string? LastRecordPath { get; private set; }
 
     [RelayCommand]
     private async Task StartAsync()
@@ -156,6 +180,10 @@ public partial class MainWindowViewModel : ObservableObject
             _renderedSegments.Clear();
             _subtitleHistory.Clear();
             SubtitleText = string.Empty;
+            _sessionStartedAt = DateTimeOffset.Now;
+            _sessionLogActive = _configuration.Ui.SessionLog;
+            _sessionSpeak = _configuration.Audio.Output.Speak;
+            HasMuteHint = false;
             SetAlert(_startupAlert);
             IsRunning = true;
             CanStart = false;
@@ -200,6 +228,7 @@ public partial class MainWindowViewModel : ObservableObject
                 UpdateSubtitles(snapshot);
                 StatusBarText = BuildStatusBar(snapshot, running: false);
                 UpdateHealth(snapshot, running: false);
+                TryWriteSessionRecord(snapshot);
             }
         }
 
@@ -208,6 +237,7 @@ public partial class MainWindowViewModel : ObservableObject
         IsRunning = false;
         CanStart = true;
         CanStop = false;
+        HasMuteHint = false;
         StatusText = "已停止";
     }
 
@@ -222,13 +252,14 @@ public partial class MainWindowViewModel : ObservableObject
                 SpeechThresholdDbfs = SpeechThresholdDbfs,
                 EndSilenceMs = (int)Math.Round(EndSilenceMs),
             },
-            Output = _configuration.Audio.Output with { Volume = Volume, Mute = Mute },
+            Output = _configuration.Audio.Output with { Volume = Volume, Mute = Mute, Speak = SpeakOutput },
             Echo = _configuration.Audio.Echo with { Enabled = EchoEnabled },
         };
         var ui = _configuration.Ui with
         {
             Subtitles = ResolveSubtitleMode(),
             SourceLanguage = ResolveLanguage(),
+            SessionLog = SessionLogEnabled,
         };
         _configuration = _configuration with { Audio = audio, Ui = ui };
 
@@ -257,6 +288,11 @@ public partial class MainWindowViewModel : ObservableObject
         UpdateSubtitles(snapshot);
         StatusBarText = BuildStatusBar(snapshot, IsRunning);
         UpdateHealth(snapshot, IsRunning);
+        // 静音时环回仍有回调但不切段（--verify-mute 实测），字幕关闭时用户会完全无感知：
+        // 固定显示一条状态提示，避免把「系统静音」误判为程序失灵（FR-105）。
+        HasMuteHint = IsRunning
+            && snapshot.SystemMuted == true
+            && ResolveSubtitleMode() == SubtitleMode.Off;
 
         if (snapshot.Failure is not null)
         {
@@ -313,10 +349,11 @@ public partial class MainWindowViewModel : ObservableObject
             + $"ASR {providers.Asr.ApiKeySource.ToDisplayName()}｜"
             + $"MT {providers.Mt.ApiKeySource.ToDisplayName()}｜"
             + $"TTS {providers.Tts.ApiKeySource.ToDisplayName()}";
+        var speak = (running ? _sessionSpeak : _configuration.Audio.Output.Speak) ? "播报" : "不播报（仅字幕）";
 
         if (snapshot is null)
         {
-            return $"{keys}\n状态：空闲｜音源：{InputSourceOption}｜语言：{LanguageOption}｜字幕：{SubtitleModeOption}";
+            return $"{keys}\n状态：空闲｜模式：{speak}｜音源：{InputSourceOption}｜语言：{LanguageOption}｜字幕：{SubtitleModeOption}";
         }
 
         var latest = snapshot.SegmentSummaries.LastOrDefault(segment => segment.Latency is not null);
@@ -328,7 +365,7 @@ public partial class MainWindowViewModel : ObservableObject
             : $"（时长 {snapshot.Elapsed.TotalSeconds:F0}s）";
 
         return keys
-            + $"\n状态：{state} {elapsed}｜音源：{snapshot.InputSource}｜采集设备：{device}｜最近 SL：{latency}"
+            + $"\n状态：{state} {elapsed}｜模式：{speak}｜音源：{snapshot.InputSource}｜采集设备：{device}｜最近 SL：{latency}"
             + $"\n计数：提交 {snapshot.SubmittedSegments} / 在飞 {snapshot.PendingSegments} / 回声命中 {snapshot.EchoSuppressedCount}"
             + $" / 积压丢弃 {snapshot.BacklogDrops} / 阶段暂停丢弃 {snapshot.StagePausedDrops} / 通道未提交丢弃 {snapshot.UnsubmittedDropped}";
     }
@@ -336,7 +373,9 @@ public partial class MainWindowViewModel : ObservableObject
     private bool HasAllApiKeys()
     {
         var providers = _configuration.Providers;
-        return providers.Asr.HasApiKey && providers.Mt.HasApiKey && providers.Tts.HasApiKey;
+        return providers.Asr.HasApiKey
+            && providers.Mt.HasApiKey
+            && (!_configuration.Audio.Output.Speak || providers.Tts.HasApiKey);
     }
 
     private string MissingKeysMessage()
@@ -353,13 +392,69 @@ public partial class MainWindowViewModel : ObservableObject
             missing.Add("翻译");
         }
 
-        if (!providers.Tts.HasApiKey)
+        if (_configuration.Audio.Output.Speak && !providers.Tts.HasApiKey)
         {
             missing.Add("合成");
         }
 
         return $"密钥未齐备（{string.Join("、", missing)}）：请把密钥写入用户配置或设置环境变量后重启程序；"
             + "可用 --verify-config 查看各密钥来源（FR-602）。";
+    }
+
+    /// <summary>停止时按配置写会话记录（FR-506）：TSV，一行一段；关闭时不产生任何文件。</summary>
+    private void TryWriteSessionRecord(VoiceSessionSnapshot snapshot)
+    {
+        if (!_sessionLogActive)
+        {
+            return;
+        }
+
+        try
+        {
+            var directory = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "VoiceTranslator",
+                "records");
+            Directory.CreateDirectory(directory);
+
+            var path = Path.Combine(directory, $"session-{_sessionStartedAt:yyyyMMdd-HHmmss}.tsv");
+            var metadata = new SessionRecordMetadata(
+                _sessionStartedAt,
+                snapshot.InputSource,
+                _configuration.Ui.SourceLanguage.ToConfigurationValue(),
+                snapshot.CaptureDevice);
+            File.WriteAllText(
+                path,
+                SessionRecordFormatter.ToTsv(metadata, snapshot.SegmentSummaries),
+                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+            LastRecordPath = path;
+            HasRecord = true;
+            SettingsHint = $"会话记录已保存：{path}";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            SetAlert($"会话记录保存失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>把最近一次会话记录复制到用户选择的位置（导出按钮调用）。</summary>
+    public void ExportRecordTo(string destination)
+    {
+        if (LastRecordPath is not { } source)
+        {
+            return;
+        }
+
+        try
+        {
+            File.Copy(source, destination, overwrite: true);
+            SettingsHint = $"会话记录已导出：{destination}";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            SetAlert($"导出会话记录失败：{ex.Message}");
+        }
     }
 
     private SubtitleMode ResolveSubtitleMode() =>

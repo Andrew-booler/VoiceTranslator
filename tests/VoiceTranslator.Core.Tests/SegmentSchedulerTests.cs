@@ -30,6 +30,40 @@ public sealed class SegmentSchedulerTests
         PlaybackQueue queue) => new(recognizer, translator, synthesizers, queue);
 
     [Fact]
+    public async Task Silent_Mode_Skips_Synthesis_And_Completes_Without_Playback()
+    {
+        // FR-407 不播报：翻译完成即 Completed，不创建/调用合成客户端，也不进播放队列。
+        var queue = GenerousQueue();
+        await using var scheduler = new SegmentScheduler(
+            new ProbeRecognizer(finishDelayMs: 5),
+            new ProbeTranslator(5, null),
+            Array.Empty<ISpeechSynthesizer>(),
+            queue,
+            speakTranslation: false);
+
+        var segment = NewSegment(1);
+        scheduler.Submit(segment, Audio(1));
+        await scheduler.WaitForIdleAsync().WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(SegmentState.Completed, segment.State);
+        Assert.NotNull(segment.TranslatedText);
+        Assert.Null(segment.Latency);
+        Assert.Null(segment.SynthesisStartedAt);
+        Assert.Equal(0, scheduler.MaxSynthesisConcurrency);
+        Assert.False(queue.TryReadFrame(new byte[FrameBytes], out _));
+    }
+
+    [Fact]
+    public void Speaking_Mode_Requires_A_Synthesizer()
+    {
+        Assert.Throws<ArgumentException>(() => new SegmentScheduler(
+            new ProbeRecognizer(finishDelayMs: 1),
+            new ProbeTranslator(1, null),
+            Array.Empty<ISpeechSynthesizer>(),
+            GenerousQueue()));
+    }
+
+    [Fact]
     public async Task Cross_Segment_Stages_Overlap_While_Recognition_Stays_Serial()
     {
         var recognizer = new ProbeRecognizer(finishDelayMs: 60);

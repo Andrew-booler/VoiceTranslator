@@ -4,7 +4,7 @@ using VoiceTranslator.Core.Pipeline;
 namespace VoiceTranslator.Core.Presentation;
 
 /// <summary>
-/// 字幕行格式化（FR-505、Q-06）：把一段的文字按模式折成字幕行。
+/// 字幕行格式化（FR-505）：把一段的文字按模式折成字幕行。
 /// 纯函数，不碰界面控件，便于单测覆盖「双语 / 仅译文 / 关闭」与缺文本的边界。
 /// </summary>
 public static class SubtitleFormatter

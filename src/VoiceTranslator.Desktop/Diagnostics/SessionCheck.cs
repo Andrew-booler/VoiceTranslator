@@ -30,10 +30,31 @@ internal static class SessionCheck
 
     public static async Task<int> RunAsync(AppConfiguration configuration, string[] args)
     {
-        var (seconds, real, mute) = ParseArguments(args);
-        var sessionConfiguration = mute
-            ? configuration with { Audio = configuration.Audio with { Output = configuration.Audio.Output with { Mute = true } } }
-            : configuration;
+        var (seconds, real, mute, silent) = ParseArguments(args);
+        var sessionConfiguration = configuration;
+        if (mute)
+        {
+            sessionConfiguration = sessionConfiguration with
+            {
+                Audio = sessionConfiguration.Audio with
+                {
+                    Output = sessionConfiguration.Audio.Output with { Mute = true },
+                },
+            };
+        }
+
+        if (silent)
+        {
+            // 不播报模式（FR-407）：跳过 TTS 与播放，只验证 ASR → 翻译 → Completed 的接线。
+            sessionConfiguration = sessionConfiguration with
+            {
+                Audio = sessionConfiguration.Audio with
+                {
+                    Output = sessionConfiguration.Audio.Output with { Speak = false },
+                },
+            };
+        }
+
         configuration = sessionConfiguration;
         var audio = configuration.Audio;
         var echoEnabled = audio.Echo.Enabled;
@@ -42,8 +63,9 @@ internal static class SessionCheck
         Console.WriteLine($"[session] 模式：{(real ? "真实供应商（会联网并计费）" : "全部替身（无声、无网络）")}；"
                           + $"音源={audio.Input.Source}，采集缓冲 {audio.Capture.BufferSeconds}s，VAD endSilence={audio.Vad.EndSilenceMs}ms/"
                           + $"first={audio.Vad.FirstSegmentEndSilenceMs}ms/max={audio.Vad.MaxSegmentMs}ms/preRoll={audio.Vad.PreRollMs}ms");
-        Console.WriteLine($"[session] 输出：volume={audio.Output.Volume}，mute={audio.Output.Mute}"
+        Console.WriteLine($"[session] 输出：volume={audio.Output.Volume}，mute={audio.Output.Mute}，speak={audio.Output.Speak}"
                           + $"{(mute ? "（--mute：诊断强制静音，播放队列照常消费）" : string.Empty)}"
+                          + $"{(silent ? "（--silent：不播报模式，跳过 TTS 与播放）" : string.Empty)}"
                           + $"，待播上限 {audio.Output.BacklogMaxAudioMs}ms/段 "
                           + $"（{audio.Output.BacklogMaxSegments} 段）；回声抑制={echoEnabled}；"
                           + $"providers.tts.concurrency={configuration.Providers.Tts.Concurrency}");
@@ -56,9 +78,10 @@ internal static class SessionCheck
         if (real)
         {
             var providers = configuration.Providers;
-            if (!providers.Asr.HasApiKey || !providers.Mt.HasApiKey || !providers.Tts.HasApiKey)
+            var ttsRequired = configuration.Audio.Output.Speak;
+            if (!providers.Asr.HasApiKey || !providers.Mt.HasApiKey || (ttsRequired && !providers.Tts.HasApiKey))
             {
-                Console.WriteLine("[session] 结果：FAIL - 三家密钥未齐备，先执行 --verify-config 查看来源。");
+                Console.WriteLine($"[session] 结果：FAIL - 密钥未齐备（不播报模式可不配 TTS），先执行 --verify-config 查看来源。");
                 return 1;
             }
 
@@ -74,24 +97,31 @@ internal static class SessionCheck
                 ResolveEndpoint(providers.Asr.Endpoint, AliyunSpeechRecognizer.DefaultEndpoint));
             recognizer = realRecognizer;
             translator = new AliyunTranslator(providers.Mt.ApiKey, providers.Mt.Type);
-            for (var index = 0; index < configuration.Providers.Tts.Concurrency; index++)
+            if (configuration.Audio.Output.Speak)
             {
-                synthesizers.Add(new AliyunSpeechSynthesizer(
-                    providers.Tts.ApiKey,
-                    providers.Tts.Type,
-                    providers.Tts.Voice,
-                    providers.Tts.Speed));
+                for (var index = 0; index < configuration.Providers.Tts.Concurrency; index++)
+                {
+                    synthesizers.Add(new AliyunSpeechSynthesizer(
+                        providers.Tts.ApiKey,
+                        providers.Tts.Type,
+                        providers.Tts.Voice,
+                        providers.Tts.Speed));
+                }
             }
 
-            Console.WriteLine("[session] 真实模式：请让系统正在播放语音（系统混音）或对着麦克风说话，否则不会产生段。");
+            Console.WriteLine($"[session] 真实模式：请让系统正在播放语音（系统混音）或对着麦克风说话，否则不会产生段"
+                              + $"{(configuration.Audio.Output.Speak ? string.Empty : "；不播报模式不会创建 TTS 客户端")}。");
         }
         else
         {
             recognizer = new StubSpeechRecognizer(StubSourceText);
             translator = new StubTranslator(StubTranslatedText);
-            for (var index = 0; index < configuration.Providers.Tts.Concurrency; index++)
+            if (configuration.Audio.Output.Speak)
             {
-                synthesizers.Add(new ToneSynthesizer());
+                for (var index = 0; index < configuration.Providers.Tts.Concurrency; index++)
+                {
+                    synthesizers.Add(new ToneSynthesizer());
+                }
             }
         }
 
@@ -136,7 +166,7 @@ internal static class SessionCheck
 
         Report(snapshot, samples, real, realRecognizer, synthesizers);
 
-        return Check(snapshot, real, echoEnabled, memoryRunaway) ? 0 : 1;
+        return Check(snapshot, real, echoEnabled, silent, memoryRunaway) ? 0 : 1;
     }
 
     /// <summary>每秒采样一次内存与进度；返回 false 表示内存持续增长、已中止自测。</summary>
@@ -272,6 +302,7 @@ internal static class SessionCheck
         VoiceSessionSnapshot snapshot,
         bool real,
         bool echoEnabled,
+        bool silent,
         bool memoryRunaway)
     {
         var problems = new List<string>();
@@ -316,12 +347,12 @@ internal static class SessionCheck
             problems.Add("没有任何段播完");
         }
 
-        if (snapshot.FramesWritten == 0)
+        if (!silent && snapshot.FramesWritten == 0)
         {
             problems.Add("没有音频帧写入输出设备");
         }
 
-        if (!real && echoEnabled && snapshot.EchoSuppressedCount == 0)
+        if (!silent && !real && echoEnabled && snapshot.EchoSuppressedCount == 0)
         {
             problems.Add("替身闭环未触发回声抑制（播放的译文未被环回采集/识别，或阈值不匹配）");
         }
@@ -342,11 +373,12 @@ internal static class SessionCheck
         return false;
     }
 
-    private static (int Seconds, bool Real, bool Mute) ParseArguments(string[] args)
+    private static (int Seconds, bool Real, bool Mute, bool Silent) ParseArguments(string[] args)
     {
         var seconds = 10;
         var real = false;
         var mute = false;
+        var silent = false;
 
         foreach (var argument in args.Skip(1))
         {
@@ -359,6 +391,11 @@ internal static class SessionCheck
                 // 诊断用：静音输出但照常写设备、照常消费播放队列，用于把播放负载压满（FR-404）。
                 mute = true;
             }
+            else if (argument.Equals("--silent", StringComparison.OrdinalIgnoreCase))
+            {
+                // 诊断用：不播报模式（FR-407），跳过 TTS 与播放。
+                silent = true;
+            }
             else if (int.TryParse(argument, out var value))
             {
                 // 上限放到 30 分钟：真实语音长会话（边播边说的回声叠加、积压与内存趋势）需要跑完整段音频。
@@ -366,7 +403,7 @@ internal static class SessionCheck
             }
         }
 
-        return (seconds, real, mute);
+        return (seconds, real, mute, silent);
     }
 
     private static Uri ResolveEndpoint(string endpoint, Uri fallback) =>

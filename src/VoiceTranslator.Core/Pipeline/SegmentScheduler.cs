@@ -29,6 +29,7 @@ public sealed class SegmentScheduler : IAsyncDisposable
     private readonly IEchoSuppressor? _echoSuppressor;
     private readonly StageCircuitBreaker _circuit;
     private readonly Func<TimeSpan> _clock;
+    private readonly bool _speakTranslation;
 
     private readonly SemaphoreSlim _recognitionGate = new(1, 1);
     private readonly SemaphoreSlim _translationGate = new(DefaultTranslationConcurrency, DefaultTranslationConcurrency);
@@ -68,6 +69,10 @@ public sealed class SegmentScheduler : IAsyncDisposable
     /// 阶段熔断参数（docs/翻译流水线设计.md §5.2）：同一阶段连续失败达到阈值后暂停该阶段，
     /// 期间进入该阶段的段以 <see cref="SegmentDropReason.StagePaused"/> 丢弃。为 null 时用设计默认值（5 段 / 30s）。
     /// </param>
+    /// <param name="speakTranslation">
+    /// 是否播报译文音频（FR-407）：false 为不播报模式，翻译完成即进入 Completed，跳过合成与播放；
+    /// 此时允许 <paramref name="synthesizers"/> 为空。
+    /// </param>
     public SegmentScheduler(
         ISpeechRecognizer recognizer,
         ITranslator translator,
@@ -76,17 +81,20 @@ public sealed class SegmentScheduler : IAsyncDisposable
         SegmentTimeouts? timeouts = null,
         Func<TimeSpan>? clock = null,
         IEchoSuppressor? echoSuppressor = null,
-        StageCircuitOptions? circuitOptions = null)
+        StageCircuitOptions? circuitOptions = null,
+        bool speakTranslation = true)
     {
         ArgumentNullException.ThrowIfNull(recognizer);
         ArgumentNullException.ThrowIfNull(translator);
         ArgumentNullException.ThrowIfNull(synthesizers);
         ArgumentNullException.ThrowIfNull(playbackQueue);
 
-        if (synthesizers.Count == 0)
+        if (synthesizers.Count == 0 && speakTranslation)
         {
             throw new ArgumentException("至少需要一个合成客户端（D-16：同一客户端不允许并行合成）。", nameof(synthesizers));
         }
+
+        _speakTranslation = speakTranslation;
 
         var resolvedTimeouts = timeouts ?? SegmentTimeouts.Default;
         if (clock is null)
@@ -105,7 +113,8 @@ public sealed class SegmentScheduler : IAsyncDisposable
         _recognition = new RecognitionStage(recognizer, resolvedTimeouts, _clock);
         _translation = new TranslationStage(translator, resolvedTimeouts, _clock);
         _synthesisStages = synthesizers.Select(client => new SynthesisStage(client, resolvedTimeouts, _clock)).ToArray();
-        _synthesisGate = new SemaphoreSlim(_synthesisStages.Length, _synthesisStages.Length);
+        // 不播报模式允许合成池为空（FR-407）；SemaphoreSlim 的 maxCount 必须为正，故至少按 1 建。
+        _synthesisGate = new SemaphoreSlim(_synthesisStages.Length, Math.Max(1, _synthesisStages.Length));
 
         for (var index = 0; index < _synthesisStages.Length; index++)
         {
@@ -367,6 +376,13 @@ public sealed class SegmentScheduler : IAsyncDisposable
 
             segment.Advance(SegmentState.Translated, _clock());
             segment.SetTranslatedText(translatedText);
+
+            if (!_speakTranslation)
+            {
+                // 不播报模式（FR-407）：不调用 TTS、不进播放队列，译文产出即完成；SL 无播放打点。
+                segment.Advance(SegmentState.Completed, _clock());
+                return;
+            }
 
             await SynthesizeAsync(feed, translatedText, token);
         }

@@ -20,6 +20,9 @@ internal sealed record VoiceSessionSnapshot
 
     public string OutputDevice { get; init; } = string.Empty;
 
+    /// <summary>系统混音音源时输出端点是否静音；麦克风或读取失败为 null（FR-105）。</summary>
+    public bool? SystemMuted { get; init; }
+
     public TimeSpan Elapsed { get; init; }
 
     public long CaptureCallbacks { get; init; }
@@ -138,9 +141,9 @@ internal sealed class VoiceSession : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(translator);
         ArgumentNullException.ThrowIfNull(synthesizers);
 
-        if (synthesizers.Count == 0)
+        if (synthesizers.Count == 0 && configuration.Audio.Output.Speak)
         {
-            throw new ArgumentException("至少需要一个合成客户端（D-16：同一客户端不允许并行合成）。", nameof(synthesizers));
+            throw new ArgumentException("播报模式至少需要一个合成客户端（D-16：同一客户端不允许并行合成）。", nameof(synthesizers));
         }
 
         _configuration = configuration;
@@ -220,7 +223,8 @@ internal sealed class VoiceSession : IAsyncDisposable
                 _queue,
                 timeouts: null,
                 clock: () => _clock.Elapsed,
-                echoSuppressor: audio.Echo.CreateEchoSuppressor());
+                echoSuppressor: audio.Echo.CreateEchoSuppressor(),
+                speakTranslation: audio.Output.Speak);
 
             _stop = new CancellationTokenSource();
             var token = _stop.Token;
@@ -439,6 +443,7 @@ internal sealed class VoiceSession : IAsyncDisposable
                 ? "麦克风（WASAPI Capture）"
                 : "系统混音（WASAPI Loopback）",
             CaptureDevice = _capture?.DeviceName ?? string.Empty,
+            SystemMuted = _capture?.SystemMuted,
             OutputDevice = _player?.DeviceName ?? string.Empty,
             Elapsed = _clock.Elapsed,
             CaptureCallbacks = _capture?.CallbackCount ?? 0,

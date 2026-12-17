@@ -44,9 +44,11 @@ public static class UserSettingsStore
         Target(root, "audio", "vad")["endSilenceMs"] = configuration.Audio.Vad.EndSilenceMs;
         Target(root, "audio", "output")["volume"] = configuration.Audio.Output.Volume;
         Target(root, "audio", "output")["mute"] = configuration.Audio.Output.Mute;
+        Target(root, "audio", "output")["speak"] = configuration.Audio.Output.Speak;
         Target(root, "audio", "echo")["enabled"] = configuration.Audio.Echo.Enabled;
         Target(root, "ui")["subtitles"] = configuration.Ui.Subtitles.ToConfigurationValue();
         Target(root, "ui")["sourceLanguage"] = configuration.Ui.SourceLanguage.ToConfigurationValue();
+        Target(root, "ui")["sessionLog"] = configuration.Ui.SessionLog;
 
         File.WriteAllText(path, root.ToJsonString(WriteOptions), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
     }

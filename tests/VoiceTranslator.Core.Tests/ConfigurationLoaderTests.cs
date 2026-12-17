@@ -182,6 +182,7 @@ public sealed class ConfigurationLoaderTests : IDisposable
         Assert.Equal(3000, audio.Vad.SilenceGateHoldMs);
         Assert.Equal(1.0, audio.Output.Volume);
         Assert.False(audio.Output.Mute);
+        Assert.True(audio.Output.Speak);
         Assert.Equal(5000, audio.Output.BacklogMaxAudioMs);
         Assert.Equal(3, audio.Output.BacklogMaxSegments);
         Assert.True(audio.Echo.Enabled);
@@ -213,6 +214,7 @@ public sealed class ConfigurationLoaderTests : IDisposable
                   "device": "Speakers",
                   "volume": 0.6,
                   "mute": true,
+                  "speak": false,
                   "backlogMaxAudioMs": 8000,
                   "backlogMaxSegments": 5
                 },
@@ -243,6 +245,7 @@ public sealed class ConfigurationLoaderTests : IDisposable
         Assert.Equal("Speakers", audio.Output.Device);
         Assert.Equal(0.6, audio.Output.Volume);
         Assert.True(audio.Output.Mute);
+        Assert.False(audio.Output.Speak);
         Assert.Equal(8000, audio.Output.BacklogMaxAudioMs);
         Assert.Equal(5, audio.Output.BacklogMaxSegments);
         Assert.False(audio.Echo.Enabled);
@@ -291,23 +294,25 @@ public sealed class ConfigurationLoaderTests : IDisposable
     }
 
     [Fact]
-    public void Ui_Defaults_Match_Q06_Translation_Only()
+    public void Ui_Defaults_Use_Translation_Only_Subtitles()
     {
         var ui = Load().Configuration.Ui;
 
         Assert.Equal(SubtitleMode.TranslationOnly, ui.Subtitles);
         Assert.Equal(Language.Zh, ui.SourceLanguage);
+        Assert.True(ui.SessionLog);
     }
 
     [Fact]
     public void Ui_Keys_Are_Read_From_Base_File()
     {
-        WriteFile(BasePath, """{ "ui": { "subtitles": "bilingual", "sourceLanguage": "en" } }""");
+        WriteFile(BasePath, """{ "ui": { "subtitles": "bilingual", "sourceLanguage": "en", "sessionLog": false } }""");
 
         var ui = Load().Configuration.Ui;
 
         Assert.Equal(SubtitleMode.Bilingual, ui.Subtitles);
         Assert.Equal(Language.En, ui.SourceLanguage);
+        Assert.False(ui.SessionLog);
     }
 
     [Fact]

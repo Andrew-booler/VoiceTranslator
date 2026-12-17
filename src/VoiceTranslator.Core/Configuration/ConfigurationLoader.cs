@@ -131,6 +131,7 @@ public static class ConfigurationLoader
         builder.VadSilenceGateHoldMs = ReadInt32(root, "audio", "vad", "silenceGateHoldMs") ?? builder.VadSilenceGateHoldMs;
         builder.OutputVolume = ReadDouble(root, "audio", "output", "volume") ?? builder.OutputVolume;
         builder.OutputMute = ReadBoolean(root, "audio", "output", "mute") ?? builder.OutputMute;
+        builder.OutputSpeak = ReadBoolean(root, "audio", "output", "speak") ?? builder.OutputSpeak;
         builder.OutputBacklogMaxAudioMs = ReadInt32(root, "audio", "output", "backlogMaxAudioMs") ?? builder.OutputBacklogMaxAudioMs;
         builder.OutputBacklogMaxSegments = ReadInt32(root, "audio", "output", "backlogMaxSegments") ?? builder.OutputBacklogMaxSegments;
         builder.EchoEnabled = ReadBoolean(root, "audio", "echo", "enabled") ?? builder.EchoEnabled;
@@ -141,6 +142,7 @@ public static class ConfigurationLoader
 
         builder.UiSubtitles = ReadString(root, "ui", "subtitles") ?? builder.UiSubtitles;
         builder.UiSourceLanguage = ReadString(root, "ui", "sourceLanguage") ?? builder.UiSourceLanguage;
+        builder.UiSessionLog = ReadBoolean(root, "ui", "sessionLog") ?? builder.UiSessionLog;
 
         ApplyApiKey(ReadString(root, "providers", "asr", "apiKey"), layer, ref builder.AsrApiKey, ref builder.AsrApiKeySource);
         ApplyApiKey(ReadString(root, "providers", "mt", "apiKey"), layer, ref builder.MtApiKey, ref builder.MtApiKeySource);
@@ -265,6 +267,7 @@ public static class ConfigurationLoader
         public int VadSilenceGateHoldMs = AudioVadConfiguration.DefaultSilenceGateHoldMs;
         public double OutputVolume = AudioOutputConfiguration.DefaultVolume;
         public bool OutputMute = AudioOutputConfiguration.DefaultMute;
+        public bool OutputSpeak = AudioOutputConfiguration.DefaultSpeak;
         public int OutputBacklogMaxAudioMs = AudioOutputConfiguration.DefaultBacklogMaxAudioMs;
         public int OutputBacklogMaxSegments = AudioOutputConfiguration.DefaultBacklogMaxSegments;
         public bool EchoEnabled = AudioEchoConfiguration.DefaultEnabled;
@@ -275,6 +278,7 @@ public static class ConfigurationLoader
 
         public string UiSubtitles = UiConfiguration.DefaultSubtitles.ToConfigurationValue();
         public string UiSourceLanguage = UiConfiguration.DefaultSourceLanguage.ToConfigurationValue();
+        public bool UiSessionLog = UiConfiguration.DefaultSessionLog;
 
         public AppConfiguration Build(List<string> warnings)
         {
@@ -330,6 +334,7 @@ public static class ConfigurationLoader
                 Device = OutputDevice,
                 Volume = InRange(warnings, "audio.output.volume", OutputVolume, 0, 1, AudioOutputConfiguration.DefaultVolume),
                 Mute = OutputMute,
+                Speak = OutputSpeak,
                 BacklogMaxAudioMs = InRange(
                     warnings, "audio.output.backlogMaxAudioMs", OutputBacklogMaxAudioMs, 1000, 15000, AudioOutputConfiguration.DefaultBacklogMaxAudioMs),
                 BacklogMaxSegments = InRange(
@@ -406,6 +411,7 @@ public static class ConfigurationLoader
                 {
                     Subtitles = subtitles,
                     SourceLanguage = sourceLanguage,
+                    SessionLog = UiSessionLog,
                 },
             };
         }

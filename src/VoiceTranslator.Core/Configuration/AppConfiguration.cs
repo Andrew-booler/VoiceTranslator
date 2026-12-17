@@ -172,6 +172,7 @@ public sealed record AudioOutputConfiguration
 
     public const double DefaultVolume = 1.0;
     public const bool DefaultMute = false;
+    public const bool DefaultSpeak = true;
     public const int DefaultBacklogMaxAudioMs = 5000;
     public const int DefaultBacklogMaxSegments = 3;
 
@@ -183,6 +184,12 @@ public sealed record AudioOutputConfiguration
 
     /// <summary>静音开关，立即生效（FR-403）：静音时仍照常消费队列，只写静音。</summary>
     public bool Mute { get; init; } = DefaultMute;
+
+    /// <summary>
+    /// 是否播报译文音频；false 即不播报模式（FR-407）：跳过 TTS 合成、不产生 TTS 费用与播放延迟，只输出字幕。
+    /// 默认播报（D-13），下次会话生效。
+    /// </summary>
+    public bool Speak { get; init; } = DefaultSpeak;
 
     /// <summary>待播累计音频上限（毫秒），下次会话生效（FR-404）。</summary>
     public int BacklogMaxAudioMs { get; init; } = DefaultBacklogMaxAudioMs;
@@ -226,13 +233,13 @@ public sealed record AudioConfiguration
     public AudioEchoConfiguration Echo { get; init; } = new();
 }
 
-/// <summary>字幕显示模式（D-05、FR-505、Q-06）：关闭 / 仅译文 / 双语。默认仅译文。</summary>
+/// <summary>字幕显示模式（D-05、FR-505）：关闭 / 仅译文 / 双语。默认仅译文（界面默认，与 Q-06 的原声叠加问题无关）。</summary>
 public enum SubtitleMode
 {
     /// <summary>不显示字幕。</summary>
     Off,
 
-    /// <summary>只显示译文（Q-06 定稿默认值）。</summary>
+    /// <summary>只显示译文（界面默认）。</summary>
     TranslationOnly,
 
     /// <summary>原文与译文同时显示。</summary>
@@ -281,18 +288,23 @@ public static class SubtitleModeExtensions
     }
 }
 
-/// <summary>界面偏好配置，键名前缀 ui（D-05、FR-505、Q-06）。</summary>
+/// <summary>界面偏好配置，键名前缀 ui（D-05、FR-505）。</summary>
 public sealed record UiConfiguration
 {
     public const SubtitleMode DefaultSubtitles = SubtitleMode.TranslationOnly;
 
     public const Language DefaultSourceLanguage = Language.Zh;
 
+    public const bool DefaultSessionLog = true;
+
     /// <summary>字幕显示模式，下次会话生效（FR-505）。</summary>
     public SubtitleMode Subtitles { get; init; } = DefaultSubtitles;
 
     /// <summary>源语言，决定固定语言对（中→英 / 英→中）；下次会话生效（D-04）。</summary>
     public Language SourceLanguage { get; init; } = DefaultSourceLanguage;
+
+    /// <summary>是否在停止时保存会话记录（FR-506）；关闭后不产生记录文件。下次会话生效。</summary>
+    public bool SessionLog { get; init; } = DefaultSessionLog;
 }
 
 public static class LanguageConfigurationExtensions

@@ -15,6 +15,7 @@ internal static class DiagnosticsCommand
             "--verify-asr-timeline" => AsrTimelineCheck.RunAsync(configuration.Configuration).GetAwaiter().GetResult(),
             "--verify-provider-timing" => ProviderTimingCheck.RunAsync(configuration.Configuration).GetAwaiter().GetResult(),
             "--verify-loopback" => LoopbackCheck.Run(ParseSeconds(args)),
+            "--verify-mute" => MuteProbe.RunAsync(ParseSeconds(args)).GetAwaiter().GetResult(),
             "--verify-capture" => CaptureCheck.Run(args),
             "--verify-vad" => VadCheck.Run(args, configuration.Configuration.Audio.Vad.ToVadOptions()),
             "--verify-pipeline" => PipelineCheck.RunAsync(configuration.Configuration.Providers.Tts).GetAwaiter().GetResult(),
@@ -54,13 +55,14 @@ internal static class DiagnosticsCommand
         Console.WriteLine("  VoiceTranslator.Desktop --verify-asr-timeline     ASR 终结延迟归因：多条件对比 sentence_end 与 task-finished 时刻");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-provider-timing  翻译/合成计时口径复核：冷热连接、首帧、本地入队拆分");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-loopback [秒数]   验证 WASAPI 环回采集（默认 5 秒）");
+        Console.WriteLine("  VoiceTranslator.Desktop --verify-mute [秒数]      临时静音默认输出端点并采集，确认静音时是否仍能产生字幕（默认 5 秒）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-capture [秒数] [--mic] 验证采集→下混/重采样→环形缓冲（默认系统混音 5 秒）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-vad [wav]       验证 VAD 切句与静音门限（默认合成信号）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-pipeline       验证三段并行管线与播放队列（全替身，无声无网络）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-echo           验证回声抑制接入管线与按方案计数（全替身，无声无网络）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-circuit        验证阶段熔断：连续失败暂停、暂停期丢弃与恢复（全替身，无声无网络）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-playback       验证播放队列 → WASAPI 默认输出设备（0.5 秒正弦，会出声）");
-        Console.WriteLine("  VoiceTranslator.Desktop --verify-session [秒数] [--real] [--mute]  连续会话：采集→VAD→段通道→三段管线→播放（默认替身，会出声；--real 用真实密钥；--mute 诊断静音）");
+        Console.WriteLine("  VoiceTranslator.Desktop --verify-session [秒数] [--real] [--mute] [--silent]  连续会话：采集→VAD→段通道→三段管线→播放（默认替身，会出声；--real 用真实密钥；--mute 诊断静音；--silent 不播报，跳过 TTS 与播放）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-eval [清单] [--limit N] [--per-lang N] [--no-echo]  冻结清单实机评测：CER/WER、SL/TTFTA、丢弃与回声误抑（真实调用、会计费、不出声）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-providers        验证 ASR / 翻译 / TTS 端点可达性");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-all [秒数]       依次执行以上三项");

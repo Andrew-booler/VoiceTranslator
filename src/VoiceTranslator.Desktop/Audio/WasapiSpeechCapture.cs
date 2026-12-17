@@ -77,6 +77,26 @@ internal sealed class WasapiSpeechCapture : IDisposable
     /// <summary>采集停止时的异常；正常停止为 null。</summary>
     public Exception? Error => _error;
 
+    /// <summary>
+    /// 系统混音音源时输出端点是否静音（FR-105 兜底提示用）；麦克风或读取失败返回 null。
+    /// 环回采集在端点静音时是否仍有回调/音频，由 <c>--verify-mute</c> 取证，不能只凭本属性推断。
+    /// </summary>
+    public bool? SystemMuted
+    {
+        get
+        {
+            try
+            {
+                return _device.AudioEndpointVolume.Mute;
+            }
+            catch (Exception)
+            {
+                // 某些虚拟/断开设备不暴露端点音量，视为未知，不影响会话。
+                return null;
+            }
+        }
+    }
+
     public void Start()
     {
         if (_started)

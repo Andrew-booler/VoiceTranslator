@@ -8,7 +8,7 @@
         Height="720"
         MinWidth="680"
         MinHeight="560">
-    <Grid Margin="16" RowDefinitions="Auto,*,Auto,Auto,Auto" RowSpacing="10">
+    <Grid Margin="16" RowDefinitions="Auto,*,Auto,Auto,Auto,Auto" RowSpacing="10">
         <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="10">
             <Button Content="开始会话" Command="{Binding StartCommand}" IsEnabled="{Binding CanStart}" />
             <Button Content="停止会话" Command="{Binding StopCommand}" IsEnabled="{Binding CanStop}" />
@@ -25,6 +25,16 @@
         </Border>
 
         <Border Grid.Row="2"
+                IsVisible="{Binding HasMuteHint}"
+                Background="#33FFB020"
+                BorderBrush="#66FFD060"
+                BorderThickness="1"
+                CornerRadius="6"
+                Padding="10">
+            <TextBlock Text="{Binding MuteHintText}" TextWrapping="Wrap" Foreground="#FFFFE0A0" />
+        </Border>
+
+        <Border Grid.Row="3"
                 IsVisible="{Binding HasAlert}"
                 Background="#33B00020"
                 BorderBrush="#66FF6B6B"
@@ -34,10 +44,10 @@
             <TextBlock Text="{Binding AlertText}" TextWrapping="Wrap" Foreground="#FFFFB4B4" />
         </Border>
 
-        <Expander Grid.Row="3" Header="设置（保存后下次会话生效，FR-603）">
+        <Expander Grid.Row="4" Header="设置（保存后下次会话生效，FR-603）">
             <StackPanel Spacing="10" Margin="0,10,0,0">
                 <Grid ColumnDefinitions="120,260,*"
-                      RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto"
+                      RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto"
                       RowSpacing="8"
                       ColumnSpacing="12">
                     <TextBlock Grid.Row="0" Grid.Column="0" Text="音源" VerticalAlignment="Center" />
@@ -58,7 +68,7 @@
                     <ComboBox Grid.Row="2" Grid.Column="1"
                               ItemsSource="{Binding SubtitleModeOptions}"
                               SelectedItem="{Binding SubtitleModeOption, Mode=TwoWay}" />
-                    <TextBlock Grid.Row="2" Grid.Column="2" Text="默认仅译文（Q-06）；切换对之后到达的字幕立即生效"
+                    <TextBlock Grid.Row="2" Grid.Column="2" Text="默认仅译文；切换对之后到达的字幕立即生效"
                                VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" />
 
                     <TextBlock Grid.Row="3" Grid.Column="0" Text="VAD 断句静音（ms）" VerticalAlignment="Center" />
@@ -83,15 +93,28 @@
                               IsChecked="{Binding EchoEnabled, Mode=TwoWay}" />
                     <TextBlock Grid.Row="6" Grid.Column="2" Text="关闭后不再抑制本应用播放被环回采集的译文"
                                VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" />
+
+                    <TextBlock Grid.Row="7" Grid.Column="0" Text="译文播报" VerticalAlignment="Center" />
+                    <CheckBox Grid.Row="7" Grid.Column="1" Content="播报译文音频（关闭=不播报，仅字幕）"
+                              IsChecked="{Binding SpeakOutput, Mode=TwoWay}" />
+                    <TextBlock Grid.Row="7" Grid.Column="2" Text="关闭后跳过 TTS 合成与播放，仅输出字幕（FR-407）"
+                               VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" />
+
+                    <TextBlock Grid.Row="8" Grid.Column="0" Text="会话记录" VerticalAlignment="Center" />
+                    <CheckBox Grid.Row="8" Grid.Column="1" Content="停止时保存会话记录（TSV）"
+                              IsChecked="{Binding SessionLogEnabled, Mode=TwoWay}" />
+                    <TextBlock Grid.Row="8" Grid.Column="2" Text="写入用户目录 records，可导出（FR-506）；关闭后不产生文件"
+                               VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" />
                 </Grid>
 
                 <StackPanel Orientation="Horizontal" Spacing="12">
                     <Button Content="保存设置" Command="{Binding SaveSettingsCommand}" />
+                    <Button Content="导出最近会话记录…" IsEnabled="{Binding HasRecord}" Click="ExportRecord_Click" />
                     <TextBlock Text="{Binding SettingsHint}" TextWrapping="Wrap" VerticalAlignment="Center" />
                 </StackPanel>
             </StackPanel>
         </Expander>
 
-        <TextBlock Grid.Row="4" Text="{Binding StatusBarText}" FontSize="12" Foreground="#FFB8B8B8" TextWrapping="Wrap" />
+        <TextBlock Grid.Row="5" Text="{Binding StatusBarText}" FontSize="12" Foreground="#FFB8B8B8" TextWrapping="Wrap" />
     </Grid>
 </Window>

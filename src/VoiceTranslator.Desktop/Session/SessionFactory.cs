@@ -28,13 +28,17 @@ internal static class SessionFactory
         var translator = new AliyunTranslator(providers.Mt.ApiKey, providers.Mt.Type);
 
         var synthesizers = new List<ISpeechSynthesizer>();
-        for (var index = 0; index < providers.Tts.Concurrency; index++)
+        if (configuration.Audio.Output.Speak)
         {
-            synthesizers.Add(new AliyunSpeechSynthesizer(
-                providers.Tts.ApiKey,
-                providers.Tts.Type,
-                providers.Tts.Voice,
-                providers.Tts.Speed));
+            // 不播报模式（FR-407）不创建 TTS 客户端，避免任何 TTS 连接与费用。
+            for (var index = 0; index < providers.Tts.Concurrency; index++)
+            {
+                synthesizers.Add(new AliyunSpeechSynthesizer(
+                    providers.Tts.ApiKey,
+                    providers.Tts.Type,
+                    providers.Tts.Voice,
+                    providers.Tts.Speed));
+            }
         }
 
         return (recognizer, translator, synthesizers);

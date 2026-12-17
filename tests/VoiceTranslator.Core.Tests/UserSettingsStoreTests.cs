@@ -27,10 +27,15 @@ public sealed class UserSettingsStoreTests : IDisposable
             {
                 Input = new AudioInputConfiguration { Source = "microphone" },
                 Vad = new AudioVadConfiguration { SpeechThresholdDbfs = -38, EndSilenceMs = 800 },
-                Output = new AudioOutputConfiguration { Volume = 0.6, Mute = true },
+                Output = new AudioOutputConfiguration { Volume = 0.6, Mute = true, Speak = false },
                 Echo = new AudioEchoConfiguration { Enabled = false },
             },
-            Ui = new UiConfiguration { Subtitles = SubtitleMode.Bilingual, SourceLanguage = Language.En },
+            Ui = new UiConfiguration
+            {
+                Subtitles = SubtitleMode.Bilingual,
+                SourceLanguage = Language.En,
+                SessionLog = false,
+            },
         };
 
         UserSettingsStore.Save(_userPath, configuration);
@@ -41,9 +46,11 @@ public sealed class UserSettingsStoreTests : IDisposable
         Assert.Equal(800, loaded.Audio.Vad.EndSilenceMs);
         Assert.Equal(0.6, loaded.Audio.Output.Volume);
         Assert.True(loaded.Audio.Output.Mute);
+        Assert.False(loaded.Audio.Output.Speak);
         Assert.False(loaded.Audio.Echo.Enabled);
         Assert.Equal(SubtitleMode.Bilingual, loaded.Ui.Subtitles);
         Assert.Equal(Language.En, loaded.Ui.SourceLanguage);
+        Assert.False(loaded.Ui.SessionLog);
     }
 
     [Fact]
