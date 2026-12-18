@@ -13,6 +13,7 @@ internal static class DiagnosticsCommand
             "--verify-live" => LiveProbe.RunAsync(configuration.Configuration).GetAwaiter().GetResult(),
             "--verify-e2e" => E2eCheck.RunAsync(configuration.Configuration, args).GetAwaiter().GetResult(),
             "--verify-asr-timeline" => AsrTimelineCheck.RunAsync(configuration.Configuration).GetAwaiter().GetResult(),
+            "--verify-early-commit" => EarlyCommitProbe.RunAsync(configuration.Configuration).GetAwaiter().GetResult(),
             "--verify-provider-timing" => ProviderTimingCheck.RunAsync(configuration.Configuration).GetAwaiter().GetResult(),
             "--verify-loopback" => LoopbackCheck.Run(ParseSeconds(args)),
             "--verify-mute" => MuteProbe.RunAsync(ParseSeconds(args)).GetAwaiter().GetResult(),
@@ -56,6 +57,7 @@ internal static class DiagnosticsCommand
         Console.WriteLine("  VoiceTranslator.Desktop --verify-e2e [wav] [zh|en] [--segments N] 单段/多段闭环：识别→翻译→合成→播放（会真实调用并出声）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-asr-timeline     ASR 终结延迟归因：多条件对比 sentence_end 与 task-finished 时刻");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-provider-timing  翻译/合成计时口径复核：冷热连接、首帧、本地入队拆分");
+        Console.WriteLine("  VoiceTranslator.Desktop --verify-early-commit     多句连续语音的 sentence_end 提前量（提前送翻前置实验，真实调用）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-loopback [秒数]   验证 WASAPI 环回采集（默认 5 秒）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-mute [秒数]      临时静音默认输出端点并采集，确认静音时是否仍能产生字幕（默认 5 秒）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-capture [秒数] [--mic] [--app 进程名|pid|self] 验证采集→下混/重采样→环形缓冲（默认系统混音 5 秒）");
