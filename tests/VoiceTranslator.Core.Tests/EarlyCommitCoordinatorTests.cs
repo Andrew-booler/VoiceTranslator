@@ -131,6 +131,58 @@ public sealed class EarlyCommitCoordinatorTests
     }
 
     [Fact]
+    public async Task Audio_Cap_With_Empty_Tail_Does_Not_Restart_Hot_Loop()
+    {
+        // 回归：真实取证里服务端在 finish-task 时把该句作为 sentence_end 送出，尾段文本为空。
+        // 若此时不推进单元音频起点，新任务会立刻再次满足 10s 上限，形成「截断 → 新任务 → 立即截断」热循环。
+        var recognized = new ConcurrentQueue<RecognizedUtterance>();
+        var recognizer = new FakeStreamingRecognizer(); // TailText 为空
+        await using var coordinator = NewCoordinator(recognizer, recognized, maxUtterance: TimeSpan.FromSeconds(1));
+
+        _ = coordinator.RunAsync(CancellationToken.None);
+        var first = await recognizer.WaitForSessionAsync();
+
+        for (var index = 0; index < 60; index++)
+        {
+            coordinator.Accept(Frame());
+        }
+
+        await WaitUntilAsync(() => first.FinishCalls >= 1);
+        await Task.Delay(400);
+
+        Assert.Empty(recognized);
+        Assert.Equal(1, coordinator.ForcedTruncations);
+        // 只重开了一个任务：截断点之后的音频才算新单元的累积。
+        Assert.Equal(2, recognizer.SessionCount);
+    }
+
+    [Fact]
+    public async Task Stop_Commits_Sentence_End_Flushed_By_Finish_Task()
+    {
+        // 回归：停止时 intake 先取消。收单元若跟着取消，finish-task 冲刷出的那条 sentence_end 会被丢掉，
+        // 表现为「停止后没有尾段」。这里用替身模拟服务端在 finish-task 时先吐 sentence_end、尾段文本为空。
+        var recognized = new ConcurrentQueue<RecognizedUtterance>();
+        var recognizer = new FakeStreamingRecognizer { FlushText = "今天天气很好，我们下午去公园散步。" };
+        await using var coordinator = NewCoordinator(recognizer, recognized, maxUtterance: TimeSpan.FromSeconds(10));
+
+        _ = coordinator.RunAsync(CancellationToken.None);
+        var session = await recognizer.WaitForSessionAsync();
+
+        for (var index = 0; index < 10; index++)
+        {
+            coordinator.Accept(Frame());
+        }
+
+        await WaitUntilAsync(() => session.ReceivedCount >= 10);
+        await coordinator.StopAsync();
+
+        Assert.True(recognized.TryDequeue(out var unit));
+        Assert.Equal("今天天气很好，我们下午去公园散步。", unit.Text);
+        Assert.False(unit.Forced);
+        Assert.Equal(1, session.FinishCalls);
+    }
+
+    [Fact]
     public async Task SubmitRecognized_Starts_From_Translation_Without_Recognition()
     {
         var queue = new PlaybackQueue(maxPendingAudioMs: 5_000, maxPendingSegments: 4);
@@ -211,6 +263,9 @@ public sealed class EarlyCommitCoordinatorTests
 
         public string TailText { get; init; } = string.Empty;
 
+        /// <summary>finish-task 时先吐出的 sentence_end 文本（模拟服务端冲刷未成句内容）。</summary>
+        public string FlushText { get; init; } = string.Empty;
+
         public int SessionCount => Volatile.Read(ref _count);
 
         public Task<IRecognitionSession> StartSessionAsync(CancellationToken cancellationToken) =>
@@ -219,7 +274,7 @@ public sealed class EarlyCommitCoordinatorTests
         public Task<IStreamingRecognitionSession> StartStreamingSessionAsync(CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var session = new FakeSession(TailText);
+            var session = new FakeSession(TailText, FlushText);
             lock (_gate)
             {
                 _sessions.Add(session);
@@ -241,7 +296,7 @@ public sealed class EarlyCommitCoordinatorTests
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private sealed class FakeSession(string tailText) : IStreamingRecognitionSession
+    private sealed class FakeSession(string tailText, string flushText = "") : IStreamingRecognitionSession
     {
         private readonly Channel<RecognitionUnit> _units = Channel.CreateUnbounded<RecognitionUnit>();
         private int _received;
@@ -276,6 +331,12 @@ public sealed class EarlyCommitCoordinatorTests
         public Task<string> FinishAsync(CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref _finishCalls);
+            if (!string.IsNullOrEmpty(flushText))
+            {
+                // 服务端在 finish-task 时先把未成句内容作为 sentence_end 输出，再结束任务。
+                _units.Writer.TryWrite(new RecognitionUnit(flushText, 1));
+            }
+
             _units.Writer.TryComplete();
             return Task.FromResult(tailText);
         }

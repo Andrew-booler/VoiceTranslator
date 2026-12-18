@@ -15,6 +15,7 @@ internal static class DiagnosticsCommand
             "--verify-asr-timeline" => AsrTimelineCheck.RunAsync(configuration.Configuration).GetAwaiter().GetResult(),
             "--verify-early-commit" => EarlyCommitProbe.RunAsync(configuration.Configuration).GetAwaiter().GetResult(),
             "--verify-early-threshold" => EarlyThresholdProbe.RunAsync(configuration.Configuration, args).GetAwaiter().GetResult(),
+            "--verify-early-commit-session" => EarlyCommitSessionCheck.RunAsync(configuration.Configuration, args).GetAwaiter().GetResult(),
             "--verify-provider-timing" => ProviderTimingCheck.RunAsync(configuration.Configuration).GetAwaiter().GetResult(),
             "--verify-loopback" => LoopbackCheck.Run(ParseSeconds(args)),
             "--verify-mute" => MuteProbe.RunAsync(ParseSeconds(args)).GetAwaiter().GetResult(),
@@ -60,6 +61,7 @@ internal static class DiagnosticsCommand
         Console.WriteLine("  VoiceTranslator.Desktop --verify-provider-timing  翻译/合成计时口径复核：冷热连接、首帧、本地入队拆分");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-early-commit     多句连续语音的 sentence_end 提前量（提前送翻前置实验，真实调用）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-early-threshold [--samples N] [--pause ms] [--thresholds 300,400,500]  断句阈值对比：切句率、终结滞后与分段/整段 chrF（真实调用）");
+        Console.WriteLine("  VoiceTranslator.Desktop --verify-early-commit-session [wav] [--stop-at ms] [--silence ms] [--max-utterance s] [--settle s]  提前送翻真实会话：语料播放+环回采集，验同连接连续任务、10s 截断与停止尾段（真实调用）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-loopback [秒数]   验证 WASAPI 环回采集（默认 5 秒）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-mute [秒数]      临时静音默认输出端点并采集，确认静音时是否仍能产生字幕（默认 5 秒）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-capture [秒数] [--mic] [--app 进程名|pid|self] 验证采集→下混/重采样→环形缓冲（默认系统混音 5 秒）");

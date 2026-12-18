@@ -257,32 +257,35 @@ public sealed class EarlyCommitCoordinator : IAsyncDisposable
 
         var sender = SendLoopAsync(session, sendCts.Token);
         var watchdog = WatchdogAsync(truncate, watchdogCts.Token);
+        // 收单元不接取消令牌：会话停止时 intake 先被取消，若这里跟着取消，finish-task 冲刷出的
+        // 那条 sentence_end（服务端终结文本）会被丢掉——真实取证里表现为「停止后没有尾段」。
+        var waitUnit = session.WaitForUnitAsync(CancellationToken.None);
         var exit = SessionExit.Ended;
 
         try
         {
             while (true)
             {
-                var waitUnit = session.WaitForUnitAsync(cancellationToken);
                 var completed = await Task.WhenAny(waitUnit, sender, truncate.Task, _stopSignal.Task).ConfigureAwait(false);
 
-                if (completed == _stopSignal.Task)
-                {
-                    exit = SessionExit.Stopped;
-                    break;
-                }
-
-                if (completed == truncate.Task)
+                // 截断/停止优先于送帧任务结束：送帧循环是被它们的取消信号唤醒的。
+                if (truncate.Task.IsCompleted)
                 {
                     exit = SessionExit.Truncated;
                     break;
                 }
 
+                if (_stopSignal.Task.IsCompleted)
+                {
+                    exit = SessionExit.Stopped;
+                    break;
+                }
+
                 if (completed == sender)
                 {
-                    // 送帧任务结束只有两种来源：帧队列被关闭（停止/释放）或送帧异常。
+                    // 送帧任务结束只有三种来源：帧队列被关闭（停止/释放）、停止取消（intake）或送帧异常。
                     // 帧队列关闭即「不会再有音频」，按停止收尾，把尚未成句的尾段补送翻。
-                    exit = sender.IsFaulted || session.Failure is not null ? SessionExit.Failed : SessionExit.Stopped;
+                    exit = !sender.IsFaulted && session.Failure is null ? SessionExit.Stopped : SessionExit.Failed;
                     break;
                 }
 
@@ -294,6 +297,7 @@ public sealed class EarlyCommitCoordinator : IAsyncDisposable
                 }
 
                 EmitUnit(unit.Text, unit.SentenceId, forced: false, EstimateEndMs());
+                waitUnit = session.WaitForUnitAsync(CancellationToken.None);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -307,6 +311,8 @@ public sealed class EarlyCommitCoordinator : IAsyncDisposable
         }
         finally
         {
+            // 只让送帧循环退出，不取消在飞的 SendAsync：取消它会把 WebSocket 整条中止，
+            // 随后的 finish-task（尾段送翻）必然失败（真实取证中表现为「连接尚未建立或已关闭」）。
             sendCts.Cancel();
             watchdogCts.Cancel();
             try
@@ -332,24 +338,45 @@ public sealed class EarlyCommitCoordinator : IAsyncDisposable
         {
             // 尾段：把尚未成句的内容用服务端终结文本补成最后一个单元（不使用中间结果）。
             var tail = await FinishWithGraceAsync(session, exit).ConfigureAwait(false);
-            if (!string.IsNullOrWhiteSpace(tail))
+            var pending = await TakePendingUnitAsync(waitUnit).ConfigureAwait(false);
+            if (pending is not null)
             {
-                EmitUnit(tail, sentenceId: -1, forced: true, SentAudioMs());
+                // 截断信号与 sentence_end 同时到达：先到的那条单元不能因为等待任务被遗弃而丢掉。
+                EmitUnit(pending.Text, pending.SentenceId, forced: false, EstimateEndMs());
             }
+
+            // 即使尾段为空也走一次 EmitUnit：它负责把单元音频起点推进到截断点，
+            // 否则 10s 看门狗会在同一连接的新任务上立即再次触发（截断 → 新任务 → 立即截断的热循环）。
+            EmitUnit(tail, sentenceId: -1, forced: true, SentAudioMs());
         }
 
         return exit;
     }
 
+    /// <summary>截断/停止时可能有一条单元正好到达：短暂等待它，避免同一句被尾段重复或直接丢掉。</summary>
+    private static async Task<RecognitionUnit?> TakePendingUnitAsync(Task<RecognitionUnit?> waitUnit)
+    {
+        if (waitUnit.IsCompleted)
+        {
+            return waitUnit.IsCompletedSuccessfully ? waitUnit.Result : null;
+        }
+
+        var finished = await Task.WhenAny(waitUnit, Task.Delay(TimeSpan.FromSeconds(1))).ConfigureAwait(false);
+        return finished == waitUnit && waitUnit.IsCompletedSuccessfully ? waitUnit.Result : null;
+    }
+
     private async Task SendLoopAsync(IStreamingRecognitionSession session, CancellationToken cancellationToken)
     {
-        while (await _frames.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+        // SendAsync 故意不接 cancellationToken：取消在飞的 WebSocket 发送会中止整条连接，
+        // 使随后的 finish-task 失败；这里只在发送前检查取消，把连接完好地留给尾段终结。
+        while (!cancellationToken.IsCancellationRequested
+               && await _frames.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
         {
-            while (_frames.Reader.TryRead(out var frame))
+            while (!cancellationToken.IsCancellationRequested && _frames.Reader.TryRead(out var frame))
             {
                 try
                 {
-                    await session.SendAsync(frame, cancellationToken).ConfigureAwait(false);
+                    await session.SendAsync(frame, CancellationToken.None).ConfigureAwait(false);
                 }
                 catch (InvalidOperationException)
                 {
@@ -436,15 +463,18 @@ public sealed class EarlyCommitCoordinator : IAsyncDisposable
             endMs = resolvedEnd;
         }
 
-        if (forced)
-        {
-            Interlocked.Increment(ref _forcedTruncations);
-        }
-
         var trimmed = text.Trim();
         if (!Segment.HasTranslatableText(trimmed))
         {
+            // 空尾段不产出单元：服务端在 finish-task 时已经把该句作为 sentence_end 送出（不重复送翻）。
+            // 但调用方仍需走到这里，让单元音频起点推进到截断点，避免看门狗空转。
+            Interlocked.Increment(ref _forcedTruncations);
             return;
+        }
+
+        if (forced)
+        {
+            Interlocked.Increment(ref _forcedTruncations);
         }
 
         Interlocked.Increment(ref _units);

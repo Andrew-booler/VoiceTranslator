@@ -78,6 +78,9 @@ internal sealed record VoiceSessionSnapshot
     /// <summary>提前送翻：已开启的识别任务数（10s 截断会重开任务，连接复用）。</summary>
     public long CommitSessions { get; init; }
 
+    /// <summary>提前送翻：finish-task 等待服务端终结超时的次数（超时即不产出尾段，避免半截字幕）。</summary>
+    public long CommitFinishTimeouts { get; init; }
+
     /// <summary>提前送翻：识别链路失败原因；正常为 null。</summary>
     public string? CommitFailure { get; init; }
 
@@ -827,6 +830,7 @@ internal sealed class VoiceSession : IAsyncDisposable
             CommitForcedTruncations = _commit?.ForcedTruncations ?? 0,
             CommitDroppedFrames = _commit?.DroppedFrames ?? 0,
             CommitSessions = _commit?.Sessions ?? 0,
+            CommitFinishTimeouts = _commit?.FinishTimeouts ?? 0,
             CommitFailure = _commit?.Failure?.Message,
             StopGrace = StopGraceDuration,
             StopGraceElapsed = _stopGraceElapsed,
