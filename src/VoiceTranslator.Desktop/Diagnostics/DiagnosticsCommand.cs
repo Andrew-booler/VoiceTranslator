@@ -66,12 +66,14 @@ internal static class DiagnosticsCommand
         Console.WriteLine("  VoiceTranslator.Desktop --verify-echo           验证回声抑制接入管线与按方案计数（全替身，无声无网络）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-circuit        验证阶段熔断：连续失败暂停、暂停期丢弃与恢复（全替身，无声无网络）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-playback       验证播放队列 → WASAPI 默认输出设备（0.5 秒正弦，会出声）");
-        Console.WriteLine("  VoiceTranslator.Desktop --verify-session [秒数] [--real] [--mute] [--silent]  连续会话：采集→VAD→段通道→三段管线→播放（默认替身，会出声；--real 用真实密钥；--mute 诊断静音；--silent 不播报，跳过 TTS 与播放）");
+        Console.WriteLine("  VoiceTranslator.Desktop --verify-session [秒数] [--real] [--mute] [--silent] [--system]  连续会话：采集→VAD→段通道→三段管线→播放（默认替身，会出声；--real 用真实密钥；--mute 诊断静音；--silent 不播报，跳过 TTS 与播放；--system 强制系统混音音源）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-eval [清单] [--limit N] [--per-lang N] [--no-echo]  冻结清单实机评测：CER/WER、SL/TTFTA、丢弃与回声误抑（真实调用、会计费、不出声）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-providers        验证 ASR / 翻译 / TTS 端点可达性");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-all [秒数]       依次执行以上三项");
         Console.WriteLine();
         Console.WriteLine("不带参数时启动 Avalonia 主窗口。");
+        Console.WriteLine("任何入口都可加 --debug（或 --no-debug）覆盖 debug 模式；也支持环境变量 VT_DEBUG=1 与配置键 diagnostics.debug。");
+        Console.WriteLine("debug 模式会在软件目录 logs\\ 下生成滚动日志（不可写时回退 %LOCALAPPDATA%\\VoiceTranslator\\logs）。");
         return 2;
     }
 }

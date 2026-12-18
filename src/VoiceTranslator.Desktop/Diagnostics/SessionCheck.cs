@@ -30,8 +30,20 @@ internal static class SessionCheck
 
     public static async Task<int> RunAsync(AppConfiguration configuration, string[] args)
     {
-        var (seconds, real, mute, silent) = ParseArguments(args);
+        var (seconds, real, mute, silent, system) = ParseArguments(args);
         var sessionConfiguration = configuration;
+        if (system)
+        {
+            // 诊断用：强制系统混音，便于在没有麦克风输入的环境里用种子音自证整条链路（不改生产行为）。
+            sessionConfiguration = sessionConfiguration with
+            {
+                Audio = sessionConfiguration.Audio with
+                {
+                    Input = sessionConfiguration.Audio.Input with { Source = AudioInputConfiguration.DefaultSource },
+                },
+            };
+        }
+
         if (mute)
         {
             sessionConfiguration = sessionConfiguration with
@@ -392,12 +404,13 @@ internal static class SessionCheck
         return false;
     }
 
-    private static (int Seconds, bool Real, bool Mute, bool Silent) ParseArguments(string[] args)
+    private static (int Seconds, bool Real, bool Mute, bool Silent, bool System) ParseArguments(string[] args)
     {
         var seconds = 10;
         var real = false;
         var mute = false;
         var silent = false;
+        var system = false;
 
         foreach (var argument in args.Skip(1))
         {
@@ -415,6 +428,11 @@ internal static class SessionCheck
                 // 诊断用：不播报模式（FR-407），跳过 TTS 与播放。
                 silent = true;
             }
+            else if (argument.Equals("--system", StringComparison.OrdinalIgnoreCase))
+            {
+                // 诊断用：强制系统混音音源（覆盖 audio.input.source），用于日志链路取证。
+                system = true;
+            }
             else if (int.TryParse(argument, out var value))
             {
                 // 上限放到 30 分钟：真实语音长会话（边播边说的回声叠加、积压与内存趋势）需要跑完整段音频。
@@ -422,7 +440,7 @@ internal static class SessionCheck
             }
         }
 
-        return (seconds, real, mute, silent);
+        return (seconds, real, mute, silent, system);
     }
 
     private static Uri ResolveEndpoint(string endpoint, Uri fallback) =>

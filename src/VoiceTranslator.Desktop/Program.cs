@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using Avalonia;
 using VoiceTranslator.Core.Configuration;
+using VoiceTranslator.Core.Diagnostics;
 using VoiceTranslator.Desktop.Diagnostics;
 
 namespace VoiceTranslator.Desktop;
@@ -15,13 +17,61 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
-        if (args.Length > 0)
-        {
-            return DiagnosticsCommand.Run(args, Configuration);
-        }
+        RuntimeLogSetup.TryStart(Configuration, args);
+        InstallCrashHandlers();
 
-        BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
-        return 0;
+        // --debug / --no-debug 是本进程的全局开关，不属于任何诊断子命令的参数；
+        // 必须剔除，否则 --verify-e2e 会把它当成 WAV 路径。
+        var runtimeArgs = args.Where(argument => !DebugModeResolver.IsSwitch(argument)).ToArray();
+
+        try
+        {
+            if (runtimeArgs.Length > 0)
+            {
+                return RunDiagnostics(runtimeArgs);
+            }
+
+            RuntimeLog.Info(LogArea.Startup, "启动界面（Avalonia classic desktop lifetime）。");
+            BuildAvaloniaApp().StartWithClassicDesktopLifetime(runtimeArgs);
+            RuntimeLog.Info(LogArea.Shutdown, "界面生命周期结束，进程正常退出。");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            RuntimeLog.Error(LogArea.Startup, "未处理异常导致进程退出。", ex);
+            throw;
+        }
+        finally
+        {
+            // 把异步队列里剩余记录落盘；未启用日志时是空操作。
+            RuntimeLog.Shutdown();
+        }
+    }
+
+    private static int RunDiagnostics(string[] args)
+    {
+        RuntimeLog.Info(LogArea.Diagnostic, $"诊断入口开始：{string.Join(' ', args)}");
+        var startedAt = Stopwatch.GetTimestamp();
+        var exitCode = DiagnosticsCommand.Run(args, Configuration);
+        RuntimeLog.Info(
+            LogArea.Diagnostic,
+            $"诊断入口结束：{args[0]}，退出码 {exitCode}，耗时 {Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds:F0}ms");
+        return exitCode;
+    }
+
+    /// <summary>
+    /// 崩溃取证（FR-701）：只记录、不改变进程行为；debug 模式关闭时这些回调是空操作。
+    /// </summary>
+    private static void InstallCrashHandlers()
+    {
+        AppDomain.CurrentDomain.UnhandledException += (_, eventArgs) =>
+            RuntimeLog.Error(
+                LogArea.Startup,
+                "AppDomain 未处理异常（进程即将终止）。",
+                eventArgs.ExceptionObject as Exception);
+
+        TaskScheduler.UnobservedTaskException += (_, eventArgs) =>
+            RuntimeLog.Error(LogArea.Startup, "未被观察的任务异常。", eventArgs.Exception);
     }
 
     public static AppBuilder BuildAvaloniaApp()

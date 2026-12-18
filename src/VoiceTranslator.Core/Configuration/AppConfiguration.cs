@@ -361,6 +361,18 @@ public static class LanguageConfigurationExtensions
     }
 }
 
+/// <summary>
+/// 诊断与日志配置，键名前缀 diagnostics：
+/// <c>diagnostics.debug</c> 为运行时日志总开关，默认关闭；命令行 <c>--debug</c> 与环境变量 <c>VT_DEBUG</c> 可覆盖。
+/// </summary>
+public sealed record DiagnosticsConfiguration
+{
+    public const bool DefaultDebug = false;
+
+    /// <summary>是否启用 debug 模式（写运行日志）。命令行与环境变量优先于本键。</summary>
+    public bool Debug { get; init; } = DefaultDebug;
+}
+
 /// <summary>应用配置快照。只承载已确认的配置键（模型与供应商 §5.1），不含任何真实密钥。</summary>
 public sealed record AppConfiguration
 {
@@ -369,6 +381,8 @@ public sealed record AppConfiguration
     public AudioConfiguration Audio { get; init; } = new();
 
     public UiConfiguration Ui { get; init; } = new();
+
+    public DiagnosticsConfiguration Diagnostics { get; init; } = new();
 
     /// <summary>全部取内置默认值，用于配置文件缺失或损坏时的回退。</summary>
     public static AppConfiguration Default { get; } = new();

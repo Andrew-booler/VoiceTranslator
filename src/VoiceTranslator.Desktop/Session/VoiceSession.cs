@@ -2,6 +2,7 @@ using System.Diagnostics;
 using NAudio.CoreAudioApi;
 using VoiceTranslator.Core.Audio;
 using VoiceTranslator.Core.Configuration;
+using VoiceTranslator.Core.Diagnostics;
 using VoiceTranslator.Core.Pipeline;
 using VoiceTranslator.Core.Presentation;
 using VoiceTranslator.Core.Providers;
@@ -139,13 +140,16 @@ internal sealed class VoiceSession : IAsyncDisposable
     private readonly Language _language;
     private readonly Stopwatch _clock = new();
     private readonly AutoResetEvent _segmentReady = new(false);
+    private readonly string _sessionId = $"session-{DateTime.Now:yyyyMMdd-HHmmss}-{Environment.ProcessId}";
 
     private ISpeechCapture? _capture;
     private Task? _deviceWatchTask;
+    private SessionLogObserver? _logObserver;
     private int _captureRecoveries;
     private string? _captureRecoveryHint;
     private volatile bool _captureRestartRequested;
     private string? _lastDefaultRenderDeviceId;
+    private DateTimeOffset _lastDeviceWatchErrorAt = DateTimeOffset.MinValue;
     private SystemAudioDucker? _ducker;    private CaptureSegmentFeed? _feed;
     private WasapiPcmPlayer? _player;
     private PlaybackQueue? _queue;
@@ -254,6 +258,18 @@ internal sealed class VoiceSession : IAsyncDisposable
 
         _clock.Restart();
 
+        RuntimeLog.Info(
+            LogArea.Startup,
+            $"[{_sessionId}] 会话开始：源语言={(_language == Language.En ? "en（英→中）" : "zh（中→英）")}；"
+            + $"音源={audio.Input.Source}；采集缓冲 {audio.Capture.BufferSeconds}s；"
+            + $"VAD 门限 {audio.Vad.SpeechThresholdDbfs}dBFS、断句 {audio.Vad.EndSilenceMs}ms、首段 {audio.Vad.FirstSegmentEndSilenceMs}ms、"
+            + $"最长 {audio.Vad.MaxSegmentMs}ms、最短 {audio.Vad.MinSpeechMs}ms、预卷 {audio.Vad.PreRollMs}ms、"
+            + $"静音门限 {audio.Vad.SilenceGateDbfs}dBFS/{audio.Vad.SilenceGateHoldMs}ms；"
+            + $"播报={audio.Output.Speak}，音量={audio.Output.Volume}，静音={audio.Output.Mute}，"
+            + $"原声处理={audio.Output.Ducking}，声道偏置={audio.Output.ChannelBias}；"
+            + $"回声抑制={audio.Echo.Enabled}；合成客户端 {_synthesizers.Count} 个；"
+            + $"待播上限 {audio.Output.BacklogMaxAudioMs}ms/{audio.Output.BacklogMaxSegments} 段。");
+
         ISpeechCapture? capture = null;
         try
         {
@@ -261,11 +277,12 @@ internal sealed class VoiceSession : IAsyncDisposable
             _capture = capture;
 
             // 输出设备目前只支持系统默认设备（audio.output.device 的显式选择尚未实现，见音频链路 §8）。
-            _player = new WasapiPcmPlayer(
+            var player = new WasapiPcmPlayer(
                 null,
                 audio.Output.Volume,
                 audio.Output.Mute,
                 ChannelBiasRules.Parse(audio.Output.ChannelBias));
+            _player = player;
 
             // Q-06：播报时压低/静音原声只对系统混音音源有意义；默认 off 不构造。
             if (source == AudioInputSource.SystemMix
@@ -275,16 +292,18 @@ internal sealed class VoiceSession : IAsyncDisposable
                 _ducker = new SystemAudioDucker(audio.Output.Ducking);
             }
 
-            _queue = audio.Output.CreatePlaybackQueue();
-            _scheduler = new SegmentScheduler(
+            var queue = audio.Output.CreatePlaybackQueue();
+            _queue = queue;
+            var scheduler = new SegmentScheduler(
                 _recognizer,
                 _translator,
                 _synthesizers,
-                _queue,
+                queue,
                 timeouts: null,
                 clock: () => _clock.Elapsed,
                 echoSuppressor: audio.Echo.CreateEchoSuppressor(),
                 speakTranslation: audio.Output.Speak);
+            _scheduler = scheduler;
 
             _stop = new CancellationTokenSource();
             _intake = new CancellationTokenSource();
@@ -299,11 +318,12 @@ internal sealed class VoiceSession : IAsyncDisposable
             _deviceWatchTask = Task.Run(() => WatchDefaultDevice(intakeToken), intakeToken);
 
             // 采集启动后再建切句装配：段的时间原点与会话时钟、采集流起点对齐。
-            _feed = new CaptureSegmentFeed(capture.Buffer, audio.Vad.ToVadOptions(), () => _clock.Elapsed, _language);
+            var feed = new CaptureSegmentFeed(capture.Buffer, audio.Vad.ToVadOptions(), () => _clock.Elapsed, _language);
+            _feed = feed;
 
-            _pump = new PlaybackPump(
-                _queue,
-                _player,
+            var pump = new PlaybackPump(
+                queue,
+                player,
                 (segmentId, audibleAt) =>
                 {
                     _ducker?.Enter();
@@ -315,14 +335,15 @@ internal sealed class VoiceSession : IAsyncDisposable
                     _scheduler.NotifySegmentPlayed(segmentId, audibleEnd);
                 },
                 clock: () => _clock.Elapsed);
-            _pumpTask = _pump.RunAsync(token);
+            _pump = pump;
+            _pumpTask = pump.RunAsync(token);
 
-            _captureThread = new Thread(() => CaptureLoop(_feed, capture, intakeToken))
+            _captureThread = new Thread(() => CaptureLoop(feed, capture, intakeToken))
             {
                 IsBackground = true,
                 Name = "vt-capture-vad",
             };
-            _dispatchThread = new Thread(() => DispatchLoop(_feed, intakeToken))
+            _dispatchThread = new Thread(() => DispatchLoop(feed, intakeToken))
             {
                 IsBackground = true,
                 Name = "vt-segment-dispatch",
@@ -330,11 +351,30 @@ internal sealed class VoiceSession : IAsyncDisposable
             _captureThread.Start();
             _dispatchThread.Start();
 
+            _logObserver = new SessionLogObserver(
+                _sessionId,
+                scheduler,
+                queue,
+                feed,
+                () => _capture,
+                () => _player,
+                () => Volatile.Read(ref _captureRecoveries),
+                () => pump.FramesWritten,
+                () => _clock.Elapsed);
+            _logObserver.Start();
+
             _running = true;
             _started = true;
+
+            RuntimeLog.Info(
+                LogArea.Capture,
+                $"[{_sessionId}] 会话已启动：采集设备 {capture.DeviceName}；"
+                + $"输出设备 {player.DeviceName}（{player.MixFormat.SampleRate}Hz/{player.MixFormat.Channels}ch/"
+                + $"{player.MixFormat.BitsPerSample}bit）；采集线程 vt-capture-vad、分发线程 vt-segment-dispatch、播放泵已运行。");
         }
-        catch
+        catch (Exception ex)
         {
+            RuntimeLog.Error(LogArea.Startup, $"[{_sessionId}] 会话启动失败，正在回滚设备与线程。", ex);
             _stop?.Cancel();
             _intake?.Cancel();
             _pumpTask?.Wait(TimeSpan.FromSeconds(2));
@@ -353,6 +393,8 @@ internal sealed class VoiceSession : IAsyncDisposable
             _pump = null;
             _pumpTask = null;
             _feed = null;
+            _logObserver?.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            _logObserver = null;
             _clock.Stop();
             throw;
         }
@@ -369,6 +411,7 @@ internal sealed class VoiceSession : IAsyncDisposable
         }
 
         _running = false;
+        RuntimeLog.Info(LogArea.Shutdown, $"[{_sessionId}] 会话停止开始：先停采集与分发，再给 {StopGraceDuration.TotalSeconds:F1}s 有界宽限收尾。");
 
         // 第一步：只停采集与分发，不再产生新帧、新段；播放泵与管线先留着，让宽限期内的段还能跑完。
         _intake!.Cancel();
@@ -389,6 +432,12 @@ internal sealed class VoiceSession : IAsyncDisposable
             _stopOpenSegment = flush.OpenSegment;
             _stopOpenSegmentFlushed = flush.EmittedSegments > 0;
             SubmitRemainingSegments(feed);
+
+            RuntimeLog.Info(
+                LogArea.Shutdown,
+                $"[{_sessionId}] 停止收尾：VAD 开口段 {flush.OpenSegment.TotalSeconds:F2}s"
+                + $"（{(flush.EmittedSegments > 0 ? $"已补成 {flush.EmittedSegments} 段" : "未达到成段时长")}），"
+                + $"通道残留 {feed.ChannelPending} 段，累计提交 {Interlocked.Read(ref _submitted)} 段。");
         }
 
         // 有界宽限：最多 StopGraceDuration，等已切出与在飞的段到达终态；超时后按 FR-501 强制收尾。
@@ -396,6 +445,7 @@ internal sealed class VoiceSession : IAsyncDisposable
         if (scheduler is not null && _failure is null && scheduler.PendingCount > 0)
         {
             var graceStarted = _clock.Elapsed;
+            var pendingAtGrace = scheduler.PendingCount;
             using var grace = new CancellationTokenSource(StopGraceDuration);
             try
             {
@@ -407,6 +457,10 @@ internal sealed class VoiceSession : IAsyncDisposable
             }
 
             _stopGraceElapsed = _clock.Elapsed - graceStarted;
+            RuntimeLog.Info(
+                LogArea.Shutdown,
+                $"[{_sessionId}] 停止宽限：等待 {pendingAtGrace} 段结束，用时 {_stopGraceElapsed.TotalSeconds:F2}s / 上限 {StopGraceDuration.TotalSeconds:F1}s；"
+                + $"仍未结束 {scheduler.PendingCount} 段（超时将按会话停止丢弃）。");
         }
 
         // 第二步：取消在飞请求与播放泵，释放设备与连接。
@@ -438,6 +492,13 @@ internal sealed class VoiceSession : IAsyncDisposable
             }
         }
 
+        // 调度器停完后补齐最后一批段的终态行（停止期间被丢弃的段在这里落日志），再释放观测器。
+        if (_logObserver is not null)
+        {
+            await _logObserver.DisposeAsync().ConfigureAwait(false);
+            _logObserver = null;
+        }
+
         _clock.Stop();
 
         _ducker?.Dispose();
@@ -447,6 +508,8 @@ internal sealed class VoiceSession : IAsyncDisposable
 
         _capture?.Dispose();
         await DisposeProvidersAsync().ConfigureAwait(false);
+
+        LogFinalSummary(snapshot);
 
         // 释放大块缓冲与设备引用：环形缓冲（默认 30s ≈ 960KB）、段通道与播放队列随会话结束回收。
         FinalSnapshot = snapshot;
@@ -460,6 +523,33 @@ internal sealed class VoiceSession : IAsyncDisposable
         _stop = null;
         _intake?.Dispose();
         _intake = null;
+    }
+
+    /// <summary>停止后的一次性汇总：用户反馈问题时只用这一段也能看出会话规模、丢弃与失败。</summary>
+    private void LogFinalSummary(VoiceSessionSnapshot snapshot)
+    {
+        var level = snapshot.Failure is null ? LogLevel.Info : LogLevel.Error;
+        RuntimeLog.Write(
+            level,
+            LogArea.Shutdown,
+            $"[{_sessionId}] 会话结束：时长 {snapshot.Elapsed.TotalSeconds:F1}s；音源 {snapshot.InputSource}；"
+            + $"采集设备 {snapshot.CaptureDevice}；输出设备 {snapshot.OutputDevice}；"
+            + $"采集回调 {snapshot.CaptureCallbacks}，设备字节 {snapshot.CaptureDeviceBytes}，环形缓冲丢弃 {snapshot.CaptureDroppedBytes} 字节，"
+            + $"连续静音 {snapshot.SilentFor.TotalSeconds:F1}s，设备重建 {snapshot.CaptureRecoveries} 次；"
+            + $"切句帧 {snapshot.FramesPumped}，切出 {snapshot.SegmentsIngested} 段，通道挤出 {snapshot.ChannelEvicted}，残留 {snapshot.ChannelPending}；"
+            + $"提交 {snapshot.SubmittedSegments} 段，未提交丢弃 {snapshot.UnsubmittedDropped}，停止丢弃 {snapshot.StoppedDrops}；"
+            + $"积压丢弃 {snapshot.BacklogDrops}，阶段暂停丢弃 {snapshot.StagePausedDrops}，熔断 {snapshot.CircuitBreakerTrips} 次，"
+            + $"回声过滤 {snapshot.EchoSuppressedCount}；"
+            + $"停止收尾：开口段 {snapshot.StopOpenSegment.TotalSeconds:F2}s（{(snapshot.StopOpenSegmentFlushed ? "已补段" : "未成段")}），"
+            + $"宽限 {snapshot.StopGraceElapsed.TotalSeconds:F2}s；"
+            + $"播放写入 {snapshot.FramesWritten} 帧，欠载 {snapshot.Underruns} 次，输出设备已释放={snapshot.OutputReleased}，"
+            + $"播放设备重建 {snapshot.PlayerReopenCount} 次；供应商客户端已释放。",
+            snapshot.Failure);
+
+        foreach (var pause in snapshot.Pauses)
+        {
+            RuntimeLog.Warn(LogArea.Shutdown, $"[{_sessionId}] 停止时阶段仍在暂停：{pause.Stage}（剩余 {pause.Remaining.TotalMilliseconds:F0}ms）。");
+        }
     }
 
     public async ValueTask DisposeAsync() => await StopAsync().ConfigureAwait(false);
@@ -481,6 +571,9 @@ internal sealed class VoiceSession : IAsyncDisposable
             {
                 _scheduler!.Submit(segment, pcm);
                 Interlocked.Increment(ref _submitted);
+                RuntimeLog.Debug(
+                    LogArea.Shutdown,
+                    $"[{_sessionId}] 停止时补交段 {segment.Id}：Pcm {segment.PcmStart.TotalSeconds:F2}～{segment.PcmEnd.TotalSeconds:F2}s。");
             }
             catch (InvalidOperationException)
             {
@@ -535,6 +628,9 @@ internal sealed class VoiceSession : IAsyncDisposable
             }
 
             _captureRecoveryHint = $"{reason}，{delays[attempt].TotalSeconds:F0}s 后第 {attempt + 1} 次重建采集…";
+            RuntimeLog.Warn(
+                LogArea.Device,
+                $"[{_sessionId}] 采集设备异常（{reason}）：{delays[attempt].TotalSeconds:F0}s 后第 {attempt + 1}/{delays.Length} 次重建。");
             if (token.WaitHandle.WaitOne(delays[attempt]))
             {
                 return false;
@@ -548,17 +644,22 @@ internal sealed class VoiceSession : IAsyncDisposable
                 capture = replacement;
                 _capture = replacement;
                 previous.Dispose();
-                Interlocked.Increment(ref _captureRecoveries);
+                var recoveries = Interlocked.Increment(ref _captureRecoveries);
                 _captureRecoveryHint = null;
+                RuntimeLog.Info(
+                    LogArea.Device,
+                    $"[{_sessionId}] 采集设备重建成功（第 {attempt + 1} 次，累计 {recoveries} 次）：{replacement.DeviceName}。");
                 return true;
             }
             catch (Exception ex)
             {
                 reason = $"采集设备重建失败（{ex.Message}）";
+                RuntimeLog.Warn(LogArea.Device, $"[{_sessionId}] 采集设备重建失败（第 {attempt + 1}/{delays.Length} 次）。", ex);
             }
         }
 
         _captureRecoveryHint = $"{reason}：已放弃自动重建，请检查设备后重新开始会话。";
+        RuntimeLog.Error(LogArea.Device, $"[{_sessionId}] 采集设备 {delays.Length} 次重建均失败，会话将结束：{reason}。");
         return false;
     }
 
@@ -589,19 +690,29 @@ internal sealed class VoiceSession : IAsyncDisposable
                     _lastDefaultRenderDeviceId = identity;
                     if (previous is not null && !string.Equals(previous, identity, StringComparison.Ordinal))
                     {
+                        RuntimeLog.Info(
+                            LogArea.Device,
+                            $"[{_sessionId}] 默认输出设备已切换：{previous} → {identity}；重置播放设备并请求重建采集（R-04）。");
                         _player?.ResetDevice();
                         _captureRestartRequested = true;
                     }
                 }
-                catch (Exception)
+                catch (Exception ex)
                 {
-                    // 设备切换过程中枚举可能短暂失败，下一轮再试。
+                    // 设备切换过程中枚举可能短暂失败，下一轮再试；每分钟最多记一条，避免刷屏。
+                    var now = DateTimeOffset.Now;
+                    if (now - _lastDeviceWatchErrorAt > TimeSpan.FromMinutes(1))
+                    {
+                        _lastDeviceWatchErrorAt = now;
+                        RuntimeLog.Debug(LogArea.Device, $"[{_sessionId}] 枚举默认输出设备失败（下一轮重试）：{ex.GetType().Name}: {ex.Message}");
+                    }
                 }
             }
         }
-        catch (Exception)
+        catch (Exception ex)
         {
             // 监视线程不能影响会话。
+            RuntimeLog.Error(LogArea.Device, $"[{_sessionId}] 默认设备监视线程退出（会话继续，但不再自动跟随设备切换）。", ex);
         }
     }
 
@@ -626,6 +737,10 @@ internal sealed class VoiceSession : IAsyncDisposable
 
             if (capture.Error is { } error)
             {
+                RuntimeLog.Error(
+                    LogArea.Capture,
+                    $"[{_sessionId}] 采集设备报告错误（设备 {capture.DeviceName}）：{error.GetType().Name}: {error.Message}",
+                    error);
                 if (TryReplaceCapture(ref capture, $"采集设备失效（{error.Message}）", token))
                 {
                     nextTick = _clock.Elapsed;
@@ -670,7 +785,13 @@ internal sealed class VoiceSession : IAsyncDisposable
                 }
 
                 _scheduler!.Submit(segment, pcm);
-                Interlocked.Increment(ref _submitted);
+                var submitted = Interlocked.Increment(ref _submitted);
+
+                // 每段一行：切句产出与提交时刻（分发线程，低频，不在音频回调热路径上）。
+                RuntimeLog.Info(
+                    LogArea.Segmentation,
+                    $"[{_sessionId}] 段 {segment.Id} 提交管线：Pcm {segment.PcmStart.TotalSeconds:F2}～{segment.PcmEnd.TotalSeconds:F2}s"
+                    + $"（{(segment.PcmEnd - segment.PcmStart).TotalSeconds:F2}s）；通道残留 {feed.ChannelPending}；累计提交 {submitted}。");
             }
 
             WaitHandle.WaitAny(handles, 50);
@@ -758,6 +879,10 @@ internal sealed class VoiceSession : IAsyncDisposable
 
     private void RecordFailure(Exception error)
     {
+        RuntimeLog.Error(
+            LogArea.Pipeline,
+            $"[{_sessionId}] 会话失败，已取消采集与播放（界面会显示异常状态）：{error.GetType().Name}: {error.Message}",
+            error);
         Interlocked.CompareExchange(ref _failure, error, null);
         _intake?.Cancel();
         _stop?.Cancel();

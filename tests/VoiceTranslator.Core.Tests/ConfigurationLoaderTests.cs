@@ -337,6 +337,18 @@ public sealed class ConfigurationLoaderTests : IDisposable
         Assert.NotNull(new VoiceActivitySegmenter(options));
     }
 
+    [Fact]
+    public void Diagnostics_Debug_Is_Read_And_User_File_Overrides_Base()
+    {
+        Assert.False(Load().Configuration.Diagnostics.Debug);
+
+        WriteFile(BasePath, """{ "diagnostics": { "debug": true } }""");
+        Assert.True(Load().Configuration.Diagnostics.Debug);
+
+        WriteFile(UserPath, """{ "diagnostics": { "debug": false } }""");
+        Assert.False(Load().Configuration.Diagnostics.Debug);
+    }
+
     private ConfigurationLoadResult Load() => ConfigurationLoader.Load(new ConfigurationLoadOptions
     {
         BaseConfigurationPath = BasePath,

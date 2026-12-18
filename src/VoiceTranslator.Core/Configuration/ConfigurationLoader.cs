@@ -146,6 +146,7 @@ public static class ConfigurationLoader
         builder.UiSubtitles = ReadString(root, "ui", "subtitles") ?? builder.UiSubtitles;
         builder.UiSourceLanguage = ReadString(root, "ui", "sourceLanguage") ?? builder.UiSourceLanguage;
         builder.UiSessionLog = ReadBoolean(root, "ui", "sessionLog") ?? builder.UiSessionLog;
+        builder.DiagnosticsDebug = ReadBoolean(root, "diagnostics", "debug") ?? builder.DiagnosticsDebug;
 
         ApplyApiKey(ReadString(root, "providers", "asr", "apiKey"), layer, ref builder.AsrApiKey, ref builder.AsrApiKeySource);
         ApplyApiKey(ReadString(root, "providers", "mt", "apiKey"), layer, ref builder.MtApiKey, ref builder.MtApiKeySource);
@@ -285,6 +286,8 @@ public static class ConfigurationLoader
         public string UiSubtitles = UiConfiguration.DefaultSubtitles.ToConfigurationValue();
         public string UiSourceLanguage = UiConfiguration.DefaultSourceLanguage.ToConfigurationValue();
         public bool UiSessionLog = UiConfiguration.DefaultSessionLog;
+
+        public bool DiagnosticsDebug = DiagnosticsConfiguration.DefaultDebug;
 
         public AppConfiguration Build(List<string> warnings)
         {
@@ -430,6 +433,7 @@ public static class ConfigurationLoader
                     SourceLanguage = sourceLanguage,
                     SessionLog = UiSessionLog,
                 },
+                Diagnostics = new DiagnosticsConfiguration { Debug = DiagnosticsDebug },
             };
         }
 
