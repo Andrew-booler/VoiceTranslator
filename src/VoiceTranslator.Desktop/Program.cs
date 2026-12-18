@@ -17,12 +17,21 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
-        RuntimeLogSetup.TryStart(Configuration, args);
-        InstallCrashHandlers();
-
         // --debug / --no-debug 是本进程的全局开关，不属于任何诊断子命令的参数；
         // 必须剔除，否则 --verify-e2e 会把它当成 WAV 路径。
         var runtimeArgs = args.Where(argument => !DebugModeResolver.IsSwitch(argument)).ToArray();
+
+        // 程序是 GUI 子系统（WinExe，双击不弹黑框）：带参数启动时把输出接回调用方终端，
+        // 没有终端可写就落日志文件。必须在任何输出之前完成，且不影响下面的返回值。
+        var outputFallback = ConsoleBridge.Bind(runtimeArgs.Length > 0, args);
+
+        RuntimeLogSetup.TryStart(Configuration, args);
+        InstallCrashHandlers();
+
+        if (outputFallback is not null)
+        {
+            RuntimeLog.Info(LogArea.Diagnostic, $"没有可附加的终端，诊断输出已改写到 {outputFallback}");
+        }
 
         try
         {
