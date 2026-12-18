@@ -85,6 +85,75 @@ public sealed class EarlyCommitCoordinatorTests
     }
 
     [Fact]
+    public async Task Forced_Tail_Text_Is_Split_Into_One_Sentence_Per_Unit()
+    {
+        // 回归：强制截断拿回的是整块定稿文本，整块送翻会让一条字幕里出现两三句。
+        // 拆分后应一句一个单元，音频区间连续，额外翻译调用记入 SplitUnits。
+        var recognized = new ConcurrentQueue<RecognizedUtterance>();
+        var recognizer = new FakeStreamingRecognizer { TailText = "One. Two. Three." };
+        await using var coordinator = NewCoordinator(recognizer, recognized, maxUtterance: TimeSpan.FromSeconds(1));
+
+        _ = coordinator.RunAsync(CancellationToken.None);
+        _ = await recognizer.WaitForSessionAsync();
+
+        for (var index = 0; index < 60; index++)
+        {
+            coordinator.Accept(Frame());
+        }
+
+        await WaitUntilAsync(() => recognized.Count == 3);
+
+        var units = recognized.ToArray();
+        Assert.Equal(new[] { "One.", "Two.", "Three." }, units.Select(unit => unit.Text));
+        Assert.All(units, unit => Assert.True(unit.Forced));
+        Assert.Equal(3, coordinator.Units);
+        Assert.Equal(2, coordinator.SplitUnits);
+        // 截断事件仍只算一次（拆分不改变「截断次数」口径）。
+        Assert.Equal(1, coordinator.ForcedTruncations);
+
+        for (var index = 1; index < units.Length; index++)
+        {
+            Assert.Equal(units[index - 1].PcmEnd, units[index].PcmStart);
+            Assert.True(units[index].PcmEnd > units[index].PcmStart);
+        }
+
+        // 总字数不因拆分变化：拼回去仍是原文（只差句间空白）。
+        Assert.Equal("One. Two. Three.", string.Join(' ', units.Select(unit => unit.Text)));
+    }
+
+    [Fact]
+    public async Task Truncation_Flushed_Sentence_End_Is_Split_Into_One_Sentence_Per_Unit()
+    {
+        // 真实取证：10s 截断时服务端把整块定稿内容作为一条 sentence_end 冲刷出来（强制标记为否），
+        // 以前整块送翻导致一条字幕两三句。这里必须也按句拆分。
+        var recognized = new ConcurrentQueue<RecognizedUtterance>();
+        var recognizer = new FakeStreamingRecognizer { FlushText = "Five times. You gotta practice a lot. Six times." };
+        await using var coordinator = NewCoordinator(recognizer, recognized, maxUtterance: TimeSpan.FromSeconds(1));
+
+        _ = coordinator.RunAsync(CancellationToken.None);
+        _ = await recognizer.WaitForSessionAsync();
+
+        for (var index = 0; index < 60; index++)
+        {
+            coordinator.Accept(Frame());
+        }
+
+        await WaitUntilAsync(() => recognized.Count == 3);
+
+        var units = recognized.ToArray();
+        Assert.Equal(new[] { "Five times.", "You gotta practice a lot.", "Six times." }, units.Select(unit => unit.Text));
+        // 这条路径来自 sentence_end 冲刷，强制标记仍为否；拆分计数用于观测额外翻译调用。
+        Assert.All(units, unit => Assert.False(unit.Forced));
+        Assert.Equal(2, coordinator.SplitUnits);
+        Assert.Equal(1, coordinator.ForcedTruncations);
+
+        for (var index = 1; index < units.Length; index++)
+        {
+            Assert.Equal(units[index - 1].PcmEnd, units[index].PcmStart);
+        }
+    }
+
+    [Fact]
     public async Task Stop_Finishes_Task_And_Commits_Tail_Unit()
     {
         var recognized = new ConcurrentQueue<RecognizedUtterance>();

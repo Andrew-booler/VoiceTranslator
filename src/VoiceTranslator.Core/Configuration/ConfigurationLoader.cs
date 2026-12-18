@@ -24,10 +24,11 @@ public sealed record ConfigurationLoadOptions
 
 /// <summary>
 /// 加载结果。密钥值本身不进入任何日志或诊断输出，只暴露来源（NFR-08）。
+/// <see cref="Warnings"/> 是结构化告警（每条带稳定编号与原因），由 <see cref="ConfigurationValidator"/> 求值。
 /// </summary>
 public sealed record ConfigurationLoadResult(
     AppConfiguration Configuration,
-    IReadOnlyList<string> Warnings,
+    IReadOnlyList<ConfigurationWarning> Warnings,
     string BaseConfigurationPath,
     string UserConfigurationPath,
     bool BaseFileLoaded,
@@ -57,7 +58,7 @@ public static class ConfigurationLoader
     public static ConfigurationLoadResult Load(ConfigurationLoadOptions? options = null)
     {
         options ??= new ConfigurationLoadOptions();
-        var warnings = new List<string>();
+        var warnings = new List<ConfigurationWarning>();
         var builder = new Builder();
 
         var baseFileLoaded = TryApplyFile(builder, options.BaseConfigurationPath, ApiKeySource.BaseFile, isRequired: true, warnings);
@@ -73,15 +74,20 @@ public static class ConfigurationLoader
             userFileLoaded);
     }
 
-    private static bool TryApplyFile(Builder builder, string path, ApiKeySource layer, bool isRequired, List<string> warnings)
+    private static bool TryApplyFile(Builder builder, string path, ApiKeySource layer, bool isRequired, List<ConfigurationWarning> warnings)
     {
-        var label = layer == ApiKeySource.UserFile ? "用户配置" : "基础配置";
+        var isUserFile = layer == ApiKeySource.UserFile;
+        var label = isUserFile ? "用户配置" : "基础配置";
+        var prefix = isUserFile ? "config.user" : "config.base";
 
         if (!File.Exists(path))
         {
             if (isRequired)
             {
-                warnings.Add($"未找到{label} {path}，该层按内置默认处理。");
+                warnings.Add(new ConfigurationWarning(
+                    $"{prefix}-missing",
+                    $"未找到{label} {path}，该层按内置默认处理。",
+                    RequiresRestart: true));
             }
 
             return false;
@@ -95,12 +101,18 @@ public static class ConfigurationLoader
         }
         catch (JsonException ex)
         {
-            warnings.Add($"{label} {path} 解析失败，已回退该层：{ex.Message}");
+            warnings.Add(new ConfigurationWarning(
+                $"{prefix}-parse",
+                $"{label} {path} 解析失败，已回退该层：{ex.Message}",
+                RequiresRestart: true));
             return false;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            warnings.Add($"{label} {path} 读取失败，已回退该层：{ex.Message}");
+            warnings.Add(new ConfigurationWarning(
+                $"{prefix}-read",
+                $"{label} {path} 读取失败，已回退该层：{ex.Message}",
+                RequiresRestart: true));
             return false;
         }
     }
@@ -293,93 +305,17 @@ public static class ConfigurationLoader
 
         public bool DiagnosticsDebug = DiagnosticsConfiguration.DefaultDebug;
 
-        public AppConfiguration Build(List<string> warnings)
+        public AppConfiguration Build(List<ConfigurationWarning> warnings)
         {
-            var speed = TtsSpeed;
-            if (double.IsNaN(speed) || speed <= 0)
-            {
-                warnings.Add($"providers.tts.speed 取值为 {TtsSpeed}，不是有效语速，已回退默认 {TtsConfiguration.DefaultSpeed}。");
-                speed = TtsConfiguration.DefaultSpeed;
-            }
-
-            var contextSegments = MtContextSegments;
-            if (contextSegments < 0)
-            {
-                warnings.Add($"providers.mt.contextSegments 取值为 {contextSegments}，不能为负，已回退默认 {MtConfiguration.DefaultContextSegments}。");
-                contextSegments = MtConfiguration.DefaultContextSegments;
-            }
-
-            var ttsConcurrency = InRange(
-                warnings, "providers.tts.concurrency", TtsConcurrency, 1, 2, TtsConfiguration.DefaultConcurrency);
-
-            var maxSentenceSilence = InRange(
-                warnings, "providers.asr.maxSentenceSilence", AsrMaxSentenceSilence, 200, 6000, AsrConfiguration.DefaultMaxSentenceSilence);
-            var maxUtteranceSeconds = InRange(
-                warnings, "providers.asr.maxUtteranceSeconds", AsrMaxUtteranceSeconds, 3, 30, AsrConfiguration.DefaultMaxUtteranceSeconds);
-
-            if (string.Equals(AsrType, "tencent", StringComparison.OrdinalIgnoreCase)
-                && string.IsNullOrWhiteSpace(AsrAppId))
-            {
-                warnings.Add("providers.asr.appId 未配置：选用腾讯云 ASR（tencent）时必须提供应用 ID（阿里百炼不需要）。");
-            }
-
-            AddMissingKeyWarning(warnings, "providers.asr.apiKey", AsrApiKeyVariable, AsrApiKeySource);
-            AddMissingKeyWarning(warnings, "providers.mt.apiKey", MtApiKeyVariable, MtApiKeySource);
-            AddMissingKeyWarning(warnings, "providers.tts.apiKey", TtsApiKeyVariable, TtsApiKeySource);
-
-            var inputSource = ValidateInputSource(warnings);
-            var captureBufferSeconds = InRange(
-                warnings, "audio.capture.bufferSeconds", CaptureBufferSeconds, 5, 120, AudioCaptureConfiguration.DefaultBufferSeconds);
-
-            var vad = new AudioVadConfiguration
-            {
-                SpeechThresholdDbfs = InRange(
-                    warnings, "audio.vad.speechThresholdDbfs", VadSpeechThresholdDbfs, -60, -20, AudioVadConfiguration.DefaultSpeechThresholdDbfs),
-                EndSilenceMs = InRange(warnings, "audio.vad.endSilenceMs", VadEndSilenceMs, 200, 1500, AudioVadConfiguration.DefaultEndSilenceMs),
-                FirstSegmentEndSilenceMs = InRange(
-                    warnings, "audio.vad.firstSegmentEndSilenceMs", VadFirstSegmentEndSilenceMs, 100, 500, AudioVadConfiguration.DefaultFirstSegmentEndSilenceMs),
-                MaxSegmentMs = InRange(warnings, "audio.vad.maxSegmentMs", VadMaxSegmentMs, 3000, 30000, AudioVadConfiguration.DefaultMaxSegmentMs),
-                MinSpeechMs = InRange(warnings, "audio.vad.minSpeechMs", VadMinSpeechMs, 100, 1000, AudioVadConfiguration.DefaultMinSpeechMs),
-                PreRollMs = InRange(warnings, "audio.vad.preRollMs", VadPreRollMs, 0, 500, AudioVadConfiguration.DefaultPreRollMs),
-                SilenceGateDbfs = InRange(
-                    warnings, "audio.vad.silenceGateDbfs", VadSilenceGateDbfs, -60, -20, AudioVadConfiguration.DefaultSilenceGateDbfs),
-                SilenceGateHoldMs = InRange(
-                    warnings, "audio.vad.silenceGateHoldMs", VadSilenceGateHoldMs, 1000, 30000, AudioVadConfiguration.DefaultSilenceGateHoldMs),
-            };
-
-            var output = new AudioOutputConfiguration
-            {
-                Device = OutputDevice,
-                Volume = InRange(warnings, "audio.output.volume", OutputVolume, 0, 1, AudioOutputConfiguration.DefaultVolume),
-                Mute = OutputMute,
-                Speak = OutputSpeak,
-                BacklogMaxAudioMs = InRange(
-                    warnings, "audio.output.backlogMaxAudioMs", OutputBacklogMaxAudioMs, 1000, 15000, AudioOutputConfiguration.DefaultBacklogMaxAudioMs),
-                BacklogMaxSegments = InRange(
-                    warnings, "audio.output.backlogMaxSegments", OutputBacklogMaxSegments, 1, 10, AudioOutputConfiguration.DefaultBacklogMaxSegments),
-                Ducking = ValidateDucking(warnings),
-                ChannelBias = ValidateChannelBias(warnings),
-            };
-
-            var echo = new AudioEchoConfiguration
-            {
-                Enabled = EchoEnabled,
-                WindowLeadGuardMs = InRange(
-                    warnings, "audio.echo.windowLeadGuardMs", EchoWindowLeadGuardMs, 0, 1000, AudioEchoConfiguration.DefaultWindowLeadGuardMs),
-                WindowTailGuardMs = InRange(
-                    warnings, "audio.echo.windowTailGuardMs", EchoWindowTailGuardMs, 0, 2000, AudioEchoConfiguration.DefaultWindowTailGuardMs),
-                TextSimilarityThreshold = InRange(
-                    warnings, "audio.echo.textSimilarityThreshold", EchoTextSimilarityThreshold, 0.5, 1.0, AudioEchoConfiguration.DefaultTextSimilarityThreshold),
-                TextLookbackMs = InRange(
-                    warnings, "audio.echo.textLookbackMs", EchoTextLookbackMs, 1000, 60000, AudioEchoConfiguration.DefaultTextLookbackMs),
-            };
-
+            // 字符串 → 枚举的解析失败只有这一层能发现（AppConfiguration 里已经是枚举），
+            // 其余取值校验（范围、音源与目标应用、缺密钥等）统一交给纯函数 ConfigurationValidator。
             var subtitles = UiConfiguration.DefaultSubtitles;
             if (!SubtitleModeExtensions.TryParse(UiSubtitles, out var parsedSubtitles))
             {
-                warnings.Add(
+                warnings.Add(new ConfigurationWarning(
+                    "ui.subtitles",
                     $"ui.subtitles 取值为 {UiSubtitles}，只支持 off / translation / bilingual，"
-                    + $"已回退默认 {UiConfiguration.DefaultSubtitles.ToConfigurationValue()}。");
+                    + $"已回退默认 {UiConfiguration.DefaultSubtitles.ToConfigurationValue()}。"));
             }
             else
             {
@@ -390,16 +326,17 @@ public static class ConfigurationLoader
             var sourceLanguage = UiConfiguration.DefaultSourceLanguage;
             if (!LanguageConfigurationExtensions.TryParse(UiSourceLanguage, out var parsedLanguage))
             {
-                warnings.Add(
+                warnings.Add(new ConfigurationWarning(
+                    "ui.sourceLanguage",
                     $"ui.sourceLanguage 取值为 {UiSourceLanguage}，只支持 zh / en，"
-                    + $"已回退默认 {UiConfiguration.DefaultSourceLanguage.ToConfigurationValue()}。");
+                    + $"已回退默认 {UiConfiguration.DefaultSourceLanguage.ToConfigurationValue()}。"));
             }
             else
             {
                 sourceLanguage = parsedLanguage;
             }
 
-            return new AppConfiguration
+            var requested = new AppConfiguration
             {
                 Providers = new ProvidersConfiguration
                 {
@@ -408,15 +345,15 @@ public static class ConfigurationLoader
                         Type = AsrType,
                         AppId = AsrAppId,
                         Endpoint = AsrEndpoint,
-                        MaxSentenceSilence = maxSentenceSilence,
-                        MaxUtteranceSeconds = maxUtteranceSeconds,
+                        MaxSentenceSilence = AsrMaxSentenceSilence,
+                        MaxUtteranceSeconds = AsrMaxUtteranceSeconds,
                         ApiKey = AsrApiKey,
                         ApiKeySource = AsrApiKeySource,
                     },
                     Mt = new MtConfiguration
                     {
                         Type = MtType,
-                        ContextSegments = contextSegments,
+                        ContextSegments = MtContextSegments,
                         ApiKey = MtApiKey,
                         ApiKeySource = MtApiKeySource,
                     },
@@ -424,19 +361,46 @@ public static class ConfigurationLoader
                     {
                         Type = TtsType,
                         Voice = TtsVoice,
-                        Speed = speed,
-                        Concurrency = ttsConcurrency,
+                        Speed = TtsSpeed,
+                        Concurrency = TtsConcurrency,
                         ApiKey = TtsApiKey,
                         ApiKeySource = TtsApiKeySource,
                     },
                 },
                 Audio = new AudioConfiguration
                 {
-                    Input = new AudioInputConfiguration { Source = inputSource, Device = InputDevice, App = InputApp },
-                    Capture = new AudioCaptureConfiguration { BufferSeconds = captureBufferSeconds },
-                    Vad = vad,
-                    Output = output,
-                    Echo = echo,
+                    Input = new AudioInputConfiguration { Source = InputSource, Device = InputDevice, App = InputApp },
+                    Capture = new AudioCaptureConfiguration { BufferSeconds = CaptureBufferSeconds },
+                    Vad = new AudioVadConfiguration
+                    {
+                        SpeechThresholdDbfs = VadSpeechThresholdDbfs,
+                        EndSilenceMs = VadEndSilenceMs,
+                        FirstSegmentEndSilenceMs = VadFirstSegmentEndSilenceMs,
+                        MaxSegmentMs = VadMaxSegmentMs,
+                        MinSpeechMs = VadMinSpeechMs,
+                        PreRollMs = VadPreRollMs,
+                        SilenceGateDbfs = VadSilenceGateDbfs,
+                        SilenceGateHoldMs = VadSilenceGateHoldMs,
+                    },
+                    Output = new AudioOutputConfiguration
+                    {
+                        Device = OutputDevice,
+                        Volume = OutputVolume,
+                        Mute = OutputMute,
+                        Speak = OutputSpeak,
+                        BacklogMaxAudioMs = OutputBacklogMaxAudioMs,
+                        BacklogMaxSegments = OutputBacklogMaxSegments,
+                        Ducking = OutputDucking,
+                        ChannelBias = OutputChannelBias,
+                    },
+                    Echo = new AudioEchoConfiguration
+                    {
+                        Enabled = EchoEnabled,
+                        WindowLeadGuardMs = EchoWindowLeadGuardMs,
+                        WindowTailGuardMs = EchoWindowTailGuardMs,
+                        TextSimilarityThreshold = EchoTextSimilarityThreshold,
+                        TextLookbackMs = EchoTextLookbackMs,
+                    },
                 },
                 Ui = new UiConfiguration
                 {
@@ -446,97 +410,10 @@ public static class ConfigurationLoader
                 },
                 Diagnostics = new DiagnosticsConfiguration { Debug = DiagnosticsDebug },
             };
-        }
 
-        /// <summary>声道偏置只接受 off / left / right；未知值回退 off。</summary>
-        private string ValidateChannelBias(List<string> warnings)
-        {
-            var value = (OutputChannelBias ?? string.Empty).Trim().ToLowerInvariant();
-            if (value.Length == 0)
-            {
-                return AudioOutputConfiguration.DefaultChannelBias;
-            }
-
-            if (value is "off" or "left" or "right")
-            {
-                return value;
-            }
-
-            warnings.Add($"audio.output.channelBias 取值为 {OutputChannelBias}，只支持 off / left / right，已回退默认 {AudioOutputConfiguration.DefaultChannelBias}。");
-            return AudioOutputConfiguration.DefaultChannelBias;
-        }
-
-        /// <summary>Q-06：播报时处理原声的方式只接受 off / duck / mute；未知值回退 off（不改变现状）。</summary>
-        private string ValidateDucking(List<string> warnings)
-        {
-            var value = (OutputDucking ?? string.Empty).Trim().ToLowerInvariant();
-            if (value is "off" or "duck" or "mute")
-            {
-                return value;
-            }
-
-            if (value.Length > 0)
-            {
-                warnings.Add($"audio.output.ducking 取值为 {OutputDucking}，只支持 off / duck / mute，已回退默认 {AudioOutputConfiguration.DefaultDucking}。");
-            }
-
-            return AudioOutputConfiguration.DefaultDucking;
-        }
-
-        /// <summary>采集音源只接受 system / microphone / app（FR-106）；app 缺目标应用时回退系统混音。</summary>
-        private string ValidateInputSource(List<string> warnings)
-        {
-            if (string.Equals(InputSource, "system", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(InputSource, "microphone", StringComparison.OrdinalIgnoreCase))
-            {
-                return InputSource.ToLowerInvariant();
-            }
-
-            if (string.Equals(InputSource, "app", StringComparison.OrdinalIgnoreCase))
-            {
-                if (string.IsNullOrWhiteSpace(InputApp))
-                {
-                    warnings.Add($"audio.input.source=app 但 audio.input.app 为空，已回退默认 {AudioInputConfiguration.DefaultSource}。");
-                    return AudioInputConfiguration.DefaultSource;
-                }
-
-                return "app";
-            }
-
-            warnings.Add($"audio.input.source 取值为 {InputSource}，只支持 system / microphone / app，已回退默认 {AudioInputConfiguration.DefaultSource}。");
-            return AudioInputConfiguration.DefaultSource;
-        }
-
-        private static int InRange(List<string> warnings, string key, int value, int min, int max, int fallback)
-        {
-            if (value >= min && value <= max)
-            {
-                return value;
-            }
-
-            warnings.Add($"{key} 取值为 {value}，超出 {min}～{max}，已回退默认 {fallback}。");
-            return fallback;
-        }
-
-        private static double InRange(List<string> warnings, string key, double value, double min, double max, double fallback)
-        {
-            if (!double.IsNaN(value) && value >= min && value <= max)
-            {
-                return value;
-            }
-
-            warnings.Add($"{key} 取值为 {value}，超出 {min}～{max}，已回退默认 {fallback}。");
-            return fallback;
-        }
-
-        private static void AddMissingKeyWarning(List<string> warnings, string key, string variable, ApiKeySource source)
-        {
-            if (source != ApiKeySource.NotConfigured)
-            {
-                return;
-            }
-
-            warnings.Add($"{key} 未配置：配置文件与用户配置均为空，环境变量 {variable} 也未设置。");
+            var validation = ConfigurationValidator.Sanitize(requested);
+            warnings.AddRange(validation.Warnings);
+            return validation.Configuration;
         }
     }
 }

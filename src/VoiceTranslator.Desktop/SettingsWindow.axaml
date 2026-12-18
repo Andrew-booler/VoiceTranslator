@@ -160,10 +160,16 @@
 
         <!-- 底部：保存与结果提示（保存失败也在这里可见，不必回头找主窗口告警区） -->
         <Border Grid.Row="1" Background="#14FFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="8" Padding="12">
-            <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="12">
-                <Button Grid.Column="0" Content="保存设置" Command="{Binding SaveSettingsCommand}" />
-                <Button Grid.Column="1" Content="打开配置文件夹" Command="{Binding OpenConfigFolderCommand}" />
-                <StackPanel Grid.Column="2" Spacing="2">
+            <StackPanel Spacing="10">
+                <StackPanel Orientation="Horizontal" Spacing="12">
+                    <Button Content="保存设置" Command="{Binding SaveSettingsCommand}" />
+                    <Button Content="打开配置文件夹" Command="{Binding OpenConfigFolderCommand}" />
+                    <Button Content="恢复默认设置" Click="ResetDefaults_Click" />
+                    <Button Content="删除已保存的 API 密钥" Click="DeleteApiKeys_Click" />
+                </StackPanel>
+                <TextBlock Text="「恢复默认设置」把界面与配置恢复默认，已保存的三处密钥保持不变；「删除已保存的 API 密钥」只删除用户配置里的三个密钥值，之后需重新填写才能开始会话（环境变量提供的密钥不受影响）。"
+                           FontSize="12" Foreground="#FF9A9A9A" TextWrapping="Wrap" />
+                <StackPanel Spacing="2">
                     <TextBlock Text="有未保存的更改"
                                IsVisible="{Binding HasUnsavedChanges}"
                                Foreground="#FFFFC94D"
@@ -171,7 +177,8 @@
                     <TextBlock Text="{Binding SaveConfirmationText}"
                                IsVisible="{Binding HasSaveConfirmation}"
                                Foreground="#FF7BD88F"
-                               FontSize="12" />
+                               FontSize="12"
+                               TextWrapping="Wrap" />
                     <TextBlock Text="{Binding SaveErrorText}"
                                IsVisible="{Binding HasSaveError}"
                                Foreground="#FFFF8A8A"
@@ -183,7 +190,7 @@
                                FontSize="12"
                                TextWrapping="Wrap" />
                 </StackPanel>
-            </Grid>
+            </StackPanel>
         </Border>
     </Grid>
 </Window>

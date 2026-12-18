@@ -289,7 +289,8 @@ internal static class EarlyCommitSessionCheck
         }
 
         Console.WriteLine($"[early-session] 提前送翻计数：单元 {snapshot.CommitUnits}，强制终结 {snapshot.CommitForcedTruncations}"
-                          + $"（计数口径含停止时的 1 次），识别任务 {snapshot.CommitSessions}，送帧丢弃 {snapshot.CommitDroppedFrames}，"
+                          + $"（计数口径含停止时的 1 次），拆分单元 {snapshot.CommitSplitUnits}，"
+                          + $"识别任务 {snapshot.CommitSessions}，送帧丢弃 {snapshot.CommitDroppedFrames}，"
                           + $"finish 超时 {snapshot.CommitFinishTimeouts}；ASR 建连 {recognizer.ConnectionCount} 次");
         Console.WriteLine($"[early-session] 管线：提交 {snapshot.SubmittedSegments} 段，未提交丢弃 {snapshot.UnsubmittedDropped}，"
                           + $"积压丢弃 {snapshot.BacklogDrops}，阶段暂停丢弃 {snapshot.StagePausedDrops}，熔断 {snapshot.CircuitBreakerTrips}；"
@@ -353,6 +354,15 @@ internal static class EarlyCommitSessionCheck
         }
 
         Console.WriteLine("           字数分布：" + string.Join(" / ", units.Select(segment => segment.SourceText?.Trim().Length ?? 0)));
+
+        // 一句一条字幕：定稿文本按句拆分后，强制截断/停止尾段不应再出现「一段含两句」。
+        var multiSentence = units
+            .Where(segment => SentenceTextSplitter.Split(segment.SourceText).Count > 1)
+            .ToList();
+        Console.WriteLine($"[early-session] 一句一段核对：含多句的段 {multiSentence.Count} 个"
+                          + (multiSentence.Count == 0
+                              ? "（没有一段含两句）"
+                              : "：" + string.Join("、", multiSentence.Select(segment => segment.Id))));
     }
 
     private static int Check(
@@ -423,6 +433,16 @@ internal static class EarlyCommitSessionCheck
             problems.Add("存在没有原文的单元（送翻单元必须带服务端终结文本）");
         }
 
+        // 一句一条字幕：强制截断/停止尾段的定稿文本已按句拆分，不应再有「一段含两句」。
+        var multiSentenceForced = units
+            .Where(unit => unit.ForcedTruncation && SentenceTextSplitter.Split(unit.SourceText).Count > 1)
+            .ToList();
+        if (multiSentenceForced.Count > 0)
+        {
+            problems.Add($"强制截断/停止尾段里仍有 {multiSentenceForced.Count} 段含多句"
+                         + $"（{string.Join("、", multiSentenceForced.Select(unit => unit.Id))}），未按句拆分");
+        }
+
         // 单元音频覆盖：最后一个单元的终点应接近语料时长（含播放延迟与停止点截断）。
         var covered = units.Count == 0 ? 0 : units[^1].PcmEnd.TotalSeconds;
         var expected = options.StopAtMs is { } stopAt
@@ -446,6 +466,13 @@ internal static class EarlyCommitSessionCheck
         {
             notes.Add($"同一连接上先后开了 {snapshot.CommitSessions} 个识别任务（ASR 建连 {recognizer.ConnectionCount} 次），"
                       + "finish-task → run-task 往返未见错误");
+        }
+
+        // 专项 1b：强制截断/停止尾段的定稿文本按句拆分（一条字幕一句话）。
+        if (snapshot.CommitSplitUnits > 0)
+        {
+            notes.Add($"强制截断/停止尾段按句拆分出 {snapshot.CommitSplitUnits} 个额外送翻单元"
+                      + $"（单元 {snapshot.CommitUnits} 个，含多句的段 0 个；额外翻译调用即 {snapshot.CommitSplitUnits} 次）");
         }
 
         // 专项 2：10s 音频级强制截断 + 同连接续识别。

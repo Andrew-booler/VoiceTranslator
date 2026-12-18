@@ -73,6 +73,9 @@ internal sealed record VoiceSessionSnapshot
     /// <summary>提前送翻：因 10s 音频上限或停止而强制终结的次数。</summary>
     public long CommitForcedTruncations { get; init; }
 
+    /// <summary>提前送翻：强制截断/停止尾段按句拆分后额外产出的单元数（即额外翻译调用数）。</summary>
+    public long CommitSplitUnits { get; init; }
+
     /// <summary>提前送翻：送帧队列积压丢弃的 20ms 帧数（D-02：不追补）。</summary>
     public long CommitDroppedFrames { get; init; }
 
@@ -954,6 +957,7 @@ internal sealed class VoiceSession : IAsyncDisposable
             StopOpenSegmentFlushed = _stopOpenSegmentFlushed,
             CommitUnits = _commit?.Units ?? 0,
             CommitForcedTruncations = _commit?.ForcedTruncations ?? 0,
+            CommitSplitUnits = _commit?.SplitUnits ?? 0,
             CommitDroppedFrames = _commit?.DroppedFrames ?? 0,
             CommitSessions = _commit?.Sessions ?? 0,
             CommitFinishTimeouts = _commit?.FinishTimeouts ?? 0,

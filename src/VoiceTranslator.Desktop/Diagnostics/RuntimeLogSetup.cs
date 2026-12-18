@@ -94,7 +94,7 @@ internal static class RuntimeLogSetup
 
         foreach (var warning in configuration.Warnings)
         {
-            RuntimeLog.Warn(LogArea.Configuration, $"配置告警：{warning}");
+            RuntimeLog.Warn(LogArea.Configuration, $"配置告警出现 [{warning.Id}]：{warning.DisplayText}");
         }
     }
 }

@@ -165,6 +165,120 @@ public sealed class UserSettingsStoreTests : IDisposable
         Assert.Equal(corrupt, File.ReadAllText(_userPath));
     }
 
+    [Fact]
+    public void Save_Persists_Input_App_Ducking_And_Channel_Bias()
+    {
+        // 回归：目标应用、播报时原声处理、播报声道以前只读不写，重开程序就被重置。
+        UserSettingsStore.Save(_userPath, AppConfiguration.Default with
+        {
+            Audio = AppConfiguration.Default.Audio with
+            {
+                Input = new AudioInputConfiguration { Source = "app", App = "msedge" },
+                Output = new AudioOutputConfiguration { Ducking = "duck", ChannelBias = "left" },
+            },
+        });
+
+        var loaded = Load().Configuration;
+        Assert.Equal("app", loaded.Audio.Input.Source);
+        Assert.Equal("msedge", loaded.Audio.Input.App);
+        Assert.Equal("duck", loaded.Audio.Output.Ducking);
+        Assert.Equal("left", loaded.Audio.Output.ChannelBias);
+
+        // 再存一次（等价于「退出重开后再保存」）不应把已保存的值丢掉。
+        UserSettingsStore.Save(_userPath, loaded);
+        var again = Load().Configuration;
+        Assert.Equal("msedge", again.Audio.Input.App);
+        Assert.Equal("duck", again.Audio.Output.Ducking);
+        Assert.Equal("left", again.Audio.Output.ChannelBias);
+    }
+
+    [Fact]
+    public void ResetToDefaults_Restores_Defaults_But_Keeps_Api_Keys_And_Unknown_Keys()
+    {
+        File.WriteAllText(_userPath, """
+            {
+              "providers": {
+                "asr": { "apiKey": "user-asr-key", "appId": "keep-app-id" },
+                "mt": { "apiKey": "user-mt-key" },
+                "tts": { "apiKey": "user-tts-key" }
+              },
+              "custom": { "keep": "me" }
+            }
+            """);
+
+        // 先写入一组非默认设置，再恢复默认。
+        UserSettingsStore.Save(_userPath, AppConfiguration.Default with
+        {
+            Audio = AppConfiguration.Default.Audio with
+            {
+                Input = new AudioInputConfiguration { Source = "app", App = "msedge" },
+                Output = new AudioOutputConfiguration { Volume = 0.3, Speak = true, Ducking = "mute", ChannelBias = "right" },
+            },
+            Ui = new UiConfiguration { Subtitles = SubtitleMode.Off, SessionLog = false },
+            Diagnostics = new DiagnosticsConfiguration { Debug = true },
+        });
+
+        UserSettingsStore.ResetToDefaults(_userPath);
+
+        var content = File.ReadAllText(_userPath);
+        Assert.Contains("user-asr-key", content, StringComparison.Ordinal);
+        Assert.Contains("user-mt-key", content, StringComparison.Ordinal);
+        Assert.Contains("user-tts-key", content, StringComparison.Ordinal);
+        Assert.Contains("keep-app-id", content, StringComparison.Ordinal);
+        Assert.Contains("\"keep\": \"me\"", content, StringComparison.Ordinal);
+
+        var loaded = Load().Configuration;
+        Assert.Equal(AudioInputConfiguration.DefaultSource, loaded.Audio.Input.Source);
+        Assert.Equal(string.Empty, loaded.Audio.Input.App);
+        Assert.Equal(AudioOutputConfiguration.DefaultVolume, loaded.Audio.Output.Volume);
+        Assert.False(loaded.Audio.Output.Speak);
+        Assert.Equal(AudioOutputConfiguration.DefaultDucking, loaded.Audio.Output.Ducking);
+        Assert.Equal(AudioOutputConfiguration.DefaultChannelBias, loaded.Audio.Output.ChannelBias);
+        Assert.Equal(SubtitleMode.TranslationOnly, loaded.Ui.Subtitles);
+        Assert.True(loaded.Ui.SessionLog);
+        Assert.False(loaded.Diagnostics.Debug);
+
+        // 三处密钥与来源都保持不变（NFR-08）。
+        Assert.Equal("user-asr-key", loaded.Providers.Asr.ApiKey);
+        Assert.Equal(ApiKeySource.UserFile, loaded.Providers.Asr.ApiKeySource);
+        Assert.Equal("user-mt-key", loaded.Providers.Mt.ApiKey);
+        Assert.Equal("user-tts-key", loaded.Providers.Tts.ApiKey);
+    }
+
+    [Fact]
+    public void RemoveApiKeys_Deletes_Only_The_Three_Key_Values()
+    {
+        File.WriteAllText(_userPath, """
+            {
+              "providers": {
+                "asr": { "apiKey": "user-asr-key", "appId": "keep-app-id" },
+                "mt": { "apiKey": "user-mt-key" },
+                "tts": { "apiKey": "user-tts-key", "voice": "keep-voice" }
+              },
+              "audio": { "input": { "source": "microphone" } },
+              "custom": { "keep": "me" }
+            }
+            """);
+
+        UserSettingsStore.RemoveApiKeys(_userPath);
+
+        var content = File.ReadAllText(_userPath);
+        Assert.DoesNotContain("user-asr-key", content, StringComparison.Ordinal);
+        Assert.DoesNotContain("user-mt-key", content, StringComparison.Ordinal);
+        Assert.DoesNotContain("user-tts-key", content, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"apiKey\"", content, StringComparison.Ordinal);
+        Assert.Contains("keep-app-id", content, StringComparison.Ordinal);
+        Assert.Contains("keep-voice", content, StringComparison.Ordinal);
+        Assert.Contains("\"keep\": \"me\"", content, StringComparison.Ordinal);
+        Assert.Contains("\"source\": \"microphone\"", content, StringComparison.Ordinal);
+
+        var loaded = Load().Configuration.Providers;
+        Assert.False(loaded.Asr.HasApiKey);
+        Assert.False(loaded.Mt.HasApiKey);
+        Assert.False(loaded.Tts.HasApiKey);
+        Assert.Equal(ApiKeySource.NotConfigured, loaded.Asr.ApiKeySource);
+    }
+
     private ConfigurationLoadResult Load() => ConfigurationLoader.Load(new ConfigurationLoadOptions
     {
         BaseConfigurationPath = _basePath,

@@ -5,6 +5,7 @@ using CommunityToolkit.Mvvm.Input;
 using NAudio.CoreAudioApi;
 using VoiceTranslator.Core.Audio;
 using VoiceTranslator.Core.Configuration;
+using VoiceTranslator.Core.Diagnostics;
 using VoiceTranslator.Core.Pipeline;
 using VoiceTranslator.Core.Presentation;
 using VoiceTranslator.Desktop.Session;
@@ -24,11 +25,16 @@ public partial class MainWindowViewModel : ObservableObject
 
     private AppConfiguration _configuration;
     private VoiceSession? _session;
-    private string? _startupAlert;
     private DateTimeOffset _sessionStartedAt;
     private bool _sessionLogActive;
     private bool _sessionSpeak;
     private bool _initialized;
+
+    /// <summary>当前生效的配置类告警（由 <see cref="ConfigurationValidator"/> 求值），界面与日志同源。</summary>
+    private IReadOnlyList<ConfigurationWarning> _configWarnings = Array.Empty<ConfigurationWarning>();
+
+    /// <summary>上次成功写入用户配置的日志开关值：用于判断本次保存是否改动了「需要重启才生效」的项。</summary>
+    private bool _persistedDebug;
 
     [ObservableProperty]
     private bool _isRunning;
@@ -53,6 +59,13 @@ public partial class MainWindowViewModel : ObservableObject
 
     [ObservableProperty]
     private bool _hasAlert;
+
+    /// <summary>配置类告警（需重启/重新保存配置才消失）：与运行类告警分区显示，互不挤占。</summary>
+    [ObservableProperty]
+    private string _configWarningText = string.Empty;
+
+    [ObservableProperty]
+    private bool _hasConfigWarning;
 
     [ObservableProperty]
     private bool _hasMuteHint;
@@ -232,31 +245,17 @@ public partial class MainWindowViewModel : ObservableObject
         InputSourceOption = Find(InputSourceOptions, _configuration.Audio.Input.Source);
         TargetApp = _configuration.Audio.Input.App;
         RefreshAppOptions();
-        LanguageOption = Find(LanguageOptions, _configuration.Ui.SourceLanguage.ToConfigurationValue());
-        SubtitleModeOption = Find(SubtitleModeOptions, _configuration.Ui.Subtitles.ToConfigurationValue());
-        Volume = _configuration.Audio.Output.Volume;
-        Mute = _configuration.Audio.Output.Mute;
-        EchoEnabled = _configuration.Audio.Echo.Enabled;
-        SpeakOutput = _configuration.Audio.Output.Speak;
-        DuckingOption = Find(DuckingOptions, _configuration.Audio.Output.Ducking);
-        ChannelBiasOption = Find(ChannelBiasOptions, _configuration.Audio.Output.ChannelBias);
-        SessionLogEnabled = _configuration.Ui.SessionLog;
-        SpeechThresholdDbfs = _configuration.Audio.Vad.SpeechThresholdDbfs;
-        EndSilenceMs = _configuration.Audio.Vad.EndSilenceMs;
-        DebugLoggingEnabled = _configuration.Diagnostics.Debug;
+        ApplyInputsFromConfiguration();
+        _persistedDebug = _configuration.Diagnostics.Debug;
         RefreshApiKeyStatus();
 
         _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
         _pollTimer.Tick += (_, _) => Poll();
 
         StatusBarText = BuildStatusBar(null, running: false);
-        _startupAlert = !HasAllApiKeys()
-            // FR-602：未完成必要配置时，开始会话前就给出明确提示（不静默跑替身）。
-            ? MissingKeysMessage()
-            : configuration.Warnings.Count > 0
-                ? "配置告警：" + string.Join("；", configuration.Warnings)
-                : null;
-        SetAlert(_startupAlert);
+        // 启动：直接用加载时的结构化告警（此时配置已按文件求值），之后再按「保存/会话启动」重新求值。
+        _configWarnings = configuration.Warnings;
+        PublishConfigurationWarnings();
 
         _initialized = true;
         RefreshSubtitlePlaceholder();
@@ -276,6 +275,23 @@ public partial class MainWindowViewModel : ObservableObject
 
     /// <summary>最近一次自动保存的会话记录路径；为空时导出按钮禁用。</summary>
     public string? LastRecordPath { get; private set; }
+
+    /// <summary>
+    /// 保存/恢复默认后发现「只有重启程序才生效」的改动（日志开关）时触发。
+    /// 视图模型不持有窗口，由设置窗口订阅后弹确认框并决定是否立即重启。
+    /// </summary>
+    public event Action? RestartRequired;
+
+    /// <summary>重启前先停掉正在运行的会话（停止收尾与正常停止一致）。</summary>
+    public Task StopBeforeRestartAsync() => IsRunning ? StopAsync() : Task.CompletedTask;
+
+    /// <summary>重启进程失败时把原因显示在设置窗口与告警区（不抛异常，避免连带退出）。</summary>
+    public void ReportRestartFailure(string message)
+    {
+        SaveErrorText = $"自动重启失败，请手动关闭后重新打开：{message}";
+        HasSaveError = true;
+        SetAlert($"自动重启失败：{message}");
+    }
 
     /// <summary>热键/托盘用：按当前状态开始或停止会话。</summary>
     public Task ToggleSessionAsync() => IsRunning ? StopAsync() : StartAsync();
@@ -448,6 +464,9 @@ public partial class MainWindowViewModel : ObservableObject
             return;
         }
 
+        // 会话启动之前重新对当前配置求值：上一轮保存后到现在的改动都要反映在界面告警上。
+        RefreshConfigurationWarnings("会话启动");
+
         if (!HasAllApiKeys())
         {
             SetAlert(MissingKeysMessage());
@@ -478,7 +497,7 @@ public partial class MainWindowViewModel : ObservableObject
             HasMuteHint = false;
             HasSessionSummary = false;
             SessionSummaryText = string.Empty;
-            SetAlert(_startupAlert);
+            SetAlert(null);
             IsRunning = true;
             CanStart = false;
             CanStop = true;
@@ -652,7 +671,7 @@ public partial class MainWindowViewModel : ObservableObject
     private void SaveSettings()
     {
         var apiKeys = ProviderApiKeys.FromInputs(AsrApiKeyInput, MtApiKeyInput, TtsApiKeyInput);
-        var debugChanged = DebugLoggingEnabled != _configuration.Diagnostics.Debug;
+        var debugChanged = DebugLoggingEnabled != _persistedDebug;
 
         var audio = _configuration.Audio with
         {
@@ -697,11 +716,13 @@ public partial class MainWindowViewModel : ObservableObject
                 MtApiKeyInput = string.Empty;
                 TtsApiKeyInput = string.Empty;
                 RefreshApiKeyStatus();
-                RefreshStartupAlert();
+                RefreshConfigurationWarnings("保存设置（填入密钥）");
             }
 
             HasUnsavedChanges = false;
-            SaveConfirmationText = "已保存，下次开始会话生效";
+            SaveConfirmationText = debugChanged
+                ? "已保存，下次开始会话生效；日志开关已保存，重启程序后生效。"
+                : "已保存，下次开始会话生效";
             HasSaveConfirmation = true;
             SettingsHint = apiKeys.HasAny
                 ? "已保存，下次开始会话生效；密钥只写进用户配置，界面不回显。"
@@ -712,6 +733,16 @@ public partial class MainWindowViewModel : ObservableObject
             }
 
             StatusBarText = BuildStatusBar(_session?.CaptureSnapshot(), IsRunning);
+
+            // 保存后立即对「刚保存的配置」重新求值：该消失的告警消失、该出现的出现，并写日志（出现/解除/条数）。
+            RefreshConfigurationWarnings("保存设置");
+
+            // 日志开关只有重启才生效：保存完成后询问是否现在重启（由设置窗口弹确认框）。
+            if (debugChanged)
+            {
+                _persistedDebug = DebugLoggingEnabled;
+                RestartRequired?.Invoke();
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
@@ -722,19 +753,181 @@ public partial class MainWindowViewModel : ObservableObject
         }
     }
 
-    /// <summary>密钥补齐后清掉「还缺密钥」的启动告警（运行中不覆盖会话告警）。</summary>
-    private void RefreshStartupAlert()
+    /// <summary>
+    /// 恢复默认设置（界面已二次确认）：把界面设置项与用户配置里的对应项都写回内置默认值。
+    /// 三处已保存的密钥（值、来源与是否存在）以及文件里界面没暴露的键一律不动（NFR-08）。
+    /// </summary>
+    public void ResetSettingsToDefaults()
     {
-        _startupAlert = !HasAllApiKeys()
-            ? MissingKeysMessage()
-            : _loadResult.Warnings.Count > 0
-                ? "配置告警：" + string.Join("；", _loadResult.Warnings)
-                : null;
-
-        if (!IsRunning)
+        var debugBefore = _configuration.Diagnostics.Debug;
+        try
         {
-            SetAlert(_startupAlert);
+            UserSettingsStore.ResetToDefaults(_loadResult.UserConfigurationPath);
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            ReportStoreFailure("恢复默认设置", ex);
+            return;
+        }
+
+        ReloadConfigurationFromDisk();
+        ApplyInputsFromConfiguration();
+        ClearApiKeyInputs();
+        _persistedDebug = _configuration.Diagnostics.Debug;
+        AfterSettingsStoreChanged("恢复默认设置", "已恢复默认设置；已保存的 API 密钥没有改动。",
+            "已恢复默认设置：界面与配置都回到默认值，已保存的 API 密钥保持不变。");
+
+        if (debugBefore != _configuration.Diagnostics.Debug)
+        {
+            RestartRequired?.Invoke();
+        }
+    }
+
+    /// <summary>
+    /// 删除已保存的 API 密钥（界面已二次确认）：只移除用户配置里 <c>providers.asr/mt/tts.apiKey</c> 三个值，
+    /// 其它配置原样保留。环境变量提供的密钥不在该文件里，删除后仍可继续使用。
+    /// </summary>
+    public void DeleteSavedApiKeys()
+    {
+        try
+        {
+            UserSettingsStore.RemoveApiKeys(_loadResult.UserConfigurationPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            ReportStoreFailure("删除已保存的密钥", ex);
+            return;
+        }
+
+        // 重新按「用户配置 > 环境变量 > 仓库配置 > 内置默认」加载：状态行如实反映剩余来源（例如环境变量）。
+        ReloadConfigurationFromDisk();
+        ClearApiKeyInputs();
+        AfterSettingsStoreChanged("删除已保存的密钥", "已删除用户配置里保存的三处 API 密钥。",
+            "已删除用户配置里的三处密钥（环境变量提供的密钥不受影响）；要正常使用需重新填入并保存。");
+    }
+
+    /// <summary>重新读盘加载配置：让界面上的密钥来源、缺密钥拦截与文件内容保持一致。</summary>
+    private void ReloadConfigurationFromDisk()
+    {
+        var reloaded = ConfigurationLoader.Load(new ConfigurationLoadOptions
+        {
+            BaseConfigurationPath = _loadResult.BaseConfigurationPath,
+            UserConfigurationPath = _loadResult.UserConfigurationPath,
+        });
+        _configuration = reloaded.Configuration;
+    }
+
+    /// <summary>把当前配置回填到界面绑定项（构造与恢复默认共用）。</summary>
+    private void ApplyInputsFromConfiguration()
+    {
+        InputSourceOption = Find(InputSourceOptions, _configuration.Audio.Input.Source);
+        TargetApp = _configuration.Audio.Input.App;
+        LanguageOption = Find(LanguageOptions, _configuration.Ui.SourceLanguage.ToConfigurationValue());
+        SubtitleModeOption = Find(SubtitleModeOptions, _configuration.Ui.Subtitles.ToConfigurationValue());
+        Volume = _configuration.Audio.Output.Volume;
+        Mute = _configuration.Audio.Output.Mute;
+        EchoEnabled = _configuration.Audio.Echo.Enabled;
+        SpeakOutput = _configuration.Audio.Output.Speak;
+        DuckingOption = Find(DuckingOptions, _configuration.Audio.Output.Ducking);
+        ChannelBiasOption = Find(ChannelBiasOptions, _configuration.Audio.Output.ChannelBias);
+        SessionLogEnabled = _configuration.Ui.SessionLog;
+        SpeechThresholdDbfs = _configuration.Audio.Vad.SpeechThresholdDbfs;
+        EndSilenceMs = _configuration.Audio.Vad.EndSilenceMs;
+        DebugLoggingEnabled = _configuration.Diagnostics.Debug;
+    }
+
+    /// <summary>清空密钥输入框：保存/删除后不保留明文，也不回显已保存的密钥（NFR-08）。</summary>
+    private void ClearApiKeyInputs()
+    {
+        AsrApiKeyInput = string.Empty;
+        MtApiKeyInput = string.Empty;
+        TtsApiKeyInput = string.Empty;
+    }
+
+    /// <summary>写配置成功后的统一收尾：清未保存提示、刷新密钥状态与配置告警、更新顶栏确认文案。</summary>
+    private void AfterSettingsStoreChanged(string trigger, string confirmation, string hint)
+    {
+        RefreshApiKeyStatus();
+        RefreshConfigurationWarnings(trigger);
+        HasUnsavedChanges = false;
+        HasSaveError = false;
+        SaveErrorText = string.Empty;
+        SaveConfirmationText = confirmation;
+        HasSaveConfirmation = true;
+        SettingsHint = hint;
+        StatusBarText = BuildStatusBar(_session?.CaptureSnapshot(), IsRunning);
+    }
+
+    private void ReportStoreFailure(string action, Exception exception)
+    {
+        SaveErrorText = $"{action}失败，配置没有写入：{exception.Message}";
+        HasSaveError = true;
+        SetAlert($"{action}失败：{exception.Message}");
+    }
+
+    /// <summary>密钥补齐后清掉「还缺密钥」的启动告警（运行中不覆盖会话告警）。</summary>
+    private void RefreshConfigurationWarnings(
+        string trigger,
+        IReadOnlyList<ConfigurationWarning>? evaluated = null,
+        bool logDiff = true)
+    {
+        if (evaluated is { } supplied)
+        {
+            _configWarnings = supplied;
+            PublishConfigurationWarnings();
+            return;
+        }
+
+        // 对「当前配置」重新求值；文件级问题（基础配置缺失/损坏）只能靠重启消除，沿用加载时的结论。
+        var fileWarnings = _loadResult.Warnings
+            .Where(warning => warning.Id.StartsWith("config.", StringComparison.Ordinal));
+        var merged = ConfigurationValidator.Validate(_configuration)
+            .Concat(fileWarnings)
+            .GroupBy(warning => warning.Id, StringComparer.Ordinal)
+            .Select(group => group.First())
+            .ToList();
+
+        if (logDiff)
+        {
+            foreach (var added in merged.Where(warning => _configWarnings.All(old => old.Id != warning.Id)))
+            {
+                RuntimeLog.Warn(LogArea.Configuration, $"配置告警出现 [{added.Id}]：{added.DisplayText}");
+            }
+
+            foreach (var removed in _configWarnings.Where(old => merged.All(warning => warning.Id != old.Id)))
+            {
+                RuntimeLog.Info(LogArea.Configuration, $"配置告警解除 [{removed.Id}]：{removed.DisplayText}");
+            }
+
+            RuntimeLog.Info(LogArea.Configuration, $"配置告警重新评估（{trigger}）：{merged.Count} 条");
+        }
+
+        _configWarnings = merged;
+        PublishConfigurationWarnings();
+    }
+
+    /// <summary>把配置类告警发布到界面（密钥缺失用一句人话提示，其余逐条列出；需重启的带标注）。</summary>
+    private void PublishConfigurationWarnings()
+    {
+        var lines = new List<string>();
+        if (!HasAllApiKeys())
+        {
+            // FR-602：未完成必要配置时，开始会话前就给出明确提示（不静默跑替身）。
+            lines.Add(MissingKeysMessage());
+        }
+
+        var warnings = _configWarnings
+            .Where(warning => !warning.Id.EndsWith(".apiKey", StringComparison.Ordinal))
+            .Select(warning => warning.DisplayText)
+            .ToList();
+        if (warnings.Count > 0)
+        {
+            // 配置类与运行类分区显示：统一加「配置告警」前缀，和红色运行告警区分开。
+            lines.Add("配置告警：" + string.Join("；", warnings));
+        }
+
+        ConfigWarningText = string.Join("\n", lines);
+        HasConfigWarning = lines.Count > 0;
     }
 
     private void Poll()
@@ -815,7 +1008,7 @@ public partial class MainWindowViewModel : ObservableObject
                 : null,
         };
 
-        SetAlert(SessionHealthText.Alert(health) ?? snapshot.CaptureRecoveryHint ?? _startupAlert);
+        SetAlert(SessionHealthText.Alert(health) ?? snapshot.CaptureRecoveryHint);
     }
 
     private string BuildStatusBar(VoiceSessionSnapshot? snapshot, bool running)

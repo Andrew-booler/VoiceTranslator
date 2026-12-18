@@ -155,15 +155,26 @@
             <TextBlock Text="{Binding MuteHintText}" TextWrapping="Wrap" Foreground="#FFFFE0A0" />
         </Border>
 
-        <Border Grid.Row="4"
-                IsVisible="{Binding HasAlert}"
-                Background="#33B00020"
-                BorderBrush="#66FF6B6B"
-                BorderThickness="1"
-                CornerRadius="6"
-                Padding="10">
-            <TextBlock Text="{Binding AlertText}" TextWrapping="Wrap" Foreground="#FFFFB4B4" />
-        </Border>
+        <!-- 告警分两区：配置类（琥珀色常驻，改了设置保存即刷新）与运行类（红色，会话内），互不挤占 -->
+        <StackPanel Grid.Row="4" Spacing="6">
+            <Border IsVisible="{Binding HasConfigWarning}"
+                    Background="#33FFB020"
+                    BorderBrush="#66FFD060"
+                    BorderThickness="1"
+                    CornerRadius="6"
+                    Padding="10">
+                <TextBlock Text="{Binding ConfigWarningText}" TextWrapping="Wrap" Foreground="#FFFFE0A0" />
+            </Border>
+
+            <Border IsVisible="{Binding HasAlert}"
+                    Background="#33B00020"
+                    BorderBrush="#66FF6B6B"
+                    BorderThickness="1"
+                    CornerRadius="6"
+                    Padding="10">
+                <TextBlock Text="{Binding AlertText}" TextWrapping="Wrap" Foreground="#FFFFB4B4" />
+            </Border>
+        </StackPanel>
 
         <!-- 停止后的本次会话小结（段数 / 停止时丢段 / 记录文件名 + 打开文件夹 / 导出入口） -->
         <Border Grid.Row="5"

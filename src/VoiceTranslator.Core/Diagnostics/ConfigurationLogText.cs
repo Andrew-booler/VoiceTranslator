@@ -18,7 +18,7 @@ public static class ConfigurationLogText
             $"基础配置 {result.BaseConfigurationPath}：{(result.BaseFileLoaded ? "已加载" : "未找到或不可读（按内置默认）")}",
             $"用户配置 {result.UserConfigurationPath}：{(result.UserFileLoaded ? "已加载" : "未找到（只用基础配置/环境变量/内置默认）")}",
             $"配置告警 {result.Warnings.Count} 条"
-            + (result.Warnings.Count == 0 ? "。" : "：" + string.Join("；", result.Warnings)),
+            + (result.Warnings.Count == 0 ? "。" : "：" + string.Join("；", result.Warnings.Select(warning => $"[{warning.Id}] {warning.DisplayText}"))),
         };
     }
 

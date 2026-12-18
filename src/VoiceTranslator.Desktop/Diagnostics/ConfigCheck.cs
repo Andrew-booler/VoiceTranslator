@@ -51,7 +51,7 @@ internal static class ConfigCheck
             Console.WriteLine($"[config] 警告（{result.Warnings.Count} 条）：");
             foreach (var warning in result.Warnings)
             {
-                Console.WriteLine($"[config]   - {warning}");
+                Console.WriteLine($"[config]   - [{warning.Id}] {warning.DisplayText}");
             }
         }
 

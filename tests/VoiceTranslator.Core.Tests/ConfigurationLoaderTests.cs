@@ -31,8 +31,8 @@ public sealed class ConfigurationLoaderTests : IDisposable
         Assert.Equal(ApiKeySource.NotConfigured, result.Configuration.Providers.Asr.ApiKeySource);
         Assert.False(result.Configuration.Providers.Asr.HasApiKey);
         Assert.False(result.AllApiKeysConfigured);
-        Assert.Contains(result.Warnings, warning => warning.Contains("未找到基础配置", StringComparison.Ordinal));
-        Assert.Contains(result.Warnings, warning => warning.Contains("providers.asr.apiKey", StringComparison.Ordinal));
+        Assert.Contains(result.Warnings, warning => warning.Message.Contains("未找到基础配置", StringComparison.Ordinal));
+        Assert.Contains(result.Warnings, warning => warning.Message.Contains("providers.asr.apiKey", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -104,8 +104,8 @@ public sealed class ConfigurationLoaderTests : IDisposable
 
         Assert.False(result.UserFileLoaded);
         Assert.Equal("env-asr-key", result.Configuration.Providers.Asr.ApiKey);
-        Assert.Contains(result.Warnings, warning => warning.Contains("用户配置", StringComparison.Ordinal)
-            && warning.Contains("解析失败", StringComparison.Ordinal));
+        Assert.Contains(result.Warnings, warning => warning.Message.Contains("用户配置", StringComparison.Ordinal)
+            && warning.Message.Contains("解析失败", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -115,7 +115,7 @@ public sealed class ConfigurationLoaderTests : IDisposable
 
         var result = Load();
 
-        Assert.Contains(result.Warnings, warning => warning.Contains("providers.asr.appId", StringComparison.Ordinal));
+        Assert.Contains(result.Warnings, warning => warning.Message.Contains("providers.asr.appId", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -124,7 +124,7 @@ public sealed class ConfigurationLoaderTests : IDisposable
         var result = Load();
 
         Assert.Equal("aliyun", result.Configuration.Providers.Asr.Type);
-        Assert.DoesNotContain(result.Warnings, warning => warning.Contains("providers.asr.appId", StringComparison.Ordinal));
+        Assert.DoesNotContain(result.Warnings, warning => warning.Message.Contains("providers.asr.appId", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -135,7 +135,7 @@ public sealed class ConfigurationLoaderTests : IDisposable
         var result = Load();
 
         Assert.Equal(TtsConfiguration.DefaultSpeed, result.Configuration.Providers.Tts.Speed);
-        Assert.Contains(result.Warnings, warning => warning.Contains("providers.tts.speed", StringComparison.Ordinal));
+        Assert.Contains(result.Warnings, warning => warning.Message.Contains("providers.tts.speed", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -161,7 +161,7 @@ public sealed class ConfigurationLoaderTests : IDisposable
         var result = Load();
 
         Assert.Equal(TtsConfiguration.DefaultConcurrency, result.Configuration.Providers.Tts.Concurrency);
-        Assert.Contains(result.Warnings, warning => warning.Contains("providers.tts.concurrency", StringComparison.Ordinal));
+        Assert.Contains(result.Warnings, warning => warning.Message.Contains("providers.tts.concurrency", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -289,7 +289,7 @@ public sealed class ConfigurationLoaderTests : IDisposable
                      "audio.echo.textSimilarityThreshold", "audio.echo.textLookbackMs",
                  })
         {
-            Assert.Contains(result.Warnings, warning => warning.Contains(key, StringComparison.Ordinal));
+            Assert.Contains(result.Warnings, warning => warning.Message.Contains(key, StringComparison.Ordinal));
         }
     }
 
@@ -324,8 +324,8 @@ public sealed class ConfigurationLoaderTests : IDisposable
 
         Assert.Equal(SubtitleMode.TranslationOnly, result.Configuration.Ui.Subtitles);
         Assert.Equal(Language.En, result.Configuration.Ui.SourceLanguage);
-        Assert.Contains(result.Warnings, warning => warning.Contains("ui.subtitles", StringComparison.Ordinal));
-        Assert.Contains(result.Warnings, warning => warning.Contains("ui.sourceLanguage", StringComparison.Ordinal));
+        Assert.Contains(result.Warnings, warning => warning.Message.Contains("ui.subtitles", StringComparison.Ordinal));
+        Assert.Contains(result.Warnings, warning => warning.Message.Contains("ui.sourceLanguage", StringComparison.Ordinal));
     }
 
     [Fact]

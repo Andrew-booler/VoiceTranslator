@@ -50,6 +50,10 @@ public sealed record RecognizedUtterance(
 ///   随后在同一连接上重开任务继续识别。
 /// - **停止**：会话停止时同样走 <c>finish-task</c>，把尚未成句的尾段作为最后一个单元送翻，
 ///   与既有「停止时 Flush 开口段」的语义对应（Q-14）：区别只是尾段由服务端终结文本决定，而不是 VAD 的静音判定。
+/// - **定稿文本按句拆分**：强制截断与停止尾段拿回的是「一整块」定稿文本（含 finish-task 冲刷出的 sentence_end），
+///   可能包含两三句；这里用 <see cref="SentenceTextSplitter"/> 按句末标点拆成多个送翻单元（一条字幕一句话，
+///   截断点不落在句中），拆出的每句仍是服务端原文，音频区间按字数比例分配，额外翻译调用计入 <see cref="SplitUnits"/>。
+///   运行中的自然断句（<c>sentence_end</c>）路径不拆分。
 ///
 /// 时间口径：<see cref="RecognizedUtterance.PcmEnd"/> 取「终结事件到达时已送出的音频偏移 − 断句静音阈值」，
 /// 即服务端判定语音结束的位置估计；因此段级 SL（源语音结束 → 首帧译文）会略偏小（漏掉网络与处理延迟）。
@@ -74,6 +78,7 @@ public sealed class EarlyCommitCoordinator : IAsyncDisposable
     private double _unitStartMs;
     private long _sentFrames;
     private long _units;
+    private long _splitUnits;
     private long _forcedTruncations;
     private long _droppedFrames;
     private long _sessions;
@@ -122,6 +127,9 @@ public sealed class EarlyCommitCoordinator : IAsyncDisposable
 
     /// <summary>因 10s 音频上限或会话停止而强制终结的次数。</summary>
     public long ForcedTruncations => Interlocked.Read(ref _forcedTruncations);
+
+    /// <summary>强制截断/停止尾段按句拆分后额外产出的送翻单元数（每多一句 +1，即额外翻译调用数）。</summary>
+    public long SplitUnits => Interlocked.Read(ref _splitUnits);
 
     /// <summary>因送帧队列满被丢弃的帧数（20ms/帧）。</summary>
     public long DroppedFrames => Interlocked.Read(ref _droppedFrames);
@@ -337,17 +345,19 @@ public sealed class EarlyCommitCoordinator : IAsyncDisposable
         if (exit is SessionExit.Stopped or SessionExit.Truncated)
         {
             // 尾段：把尚未成句的内容用服务端终结文本补成最后一个单元（不使用中间结果）。
+            // 截断/停止时 finish-task 冲刷出的定稿文本可能包含两三句（真实取证：10s 截断点回吐整块），
+            // 无论它走「先到的 sentence_end」还是「尾段文本」，都按句拆分，避免一条字幕里出现多句。
             var tail = await FinishWithGraceAsync(session, exit).ConfigureAwait(false);
             var pending = await TakePendingUnitAsync(waitUnit).ConfigureAwait(false);
             if (pending is not null)
             {
                 // 截断信号与 sentence_end 同时到达：先到的那条单元不能因为等待任务被遗弃而丢掉。
-                EmitUnit(pending.Text, pending.SentenceId, forced: false, EstimateEndMs());
+                EmitUnit(pending.Text, pending.SentenceId, forced: false, EstimateEndMs(), splitSentences: true);
             }
 
             // 即使尾段为空也走一次 EmitUnit：它负责把单元音频起点推进到截断点，
             // 否则 10s 看门狗会在同一连接的新任务上立即再次触发（截断 → 新任务 → 立即截断的热循环）。
-            EmitUnit(tail, sentenceId: -1, forced: true, SentAudioMs());
+            EmitUnit(tail, sentenceId: -1, forced: true, SentAudioMs(), splitSentences: true);
         }
 
         return exit;
@@ -451,8 +461,12 @@ public sealed class EarlyCommitCoordinator : IAsyncDisposable
     /// <summary>
     /// 产出一个送翻单元：推进单元音频区间，过滤不可翻译文本（FR-206），回调给管线。
     /// 单元音频区间连续：下一个单元从本单元终点开始（句间静音计入下一个单元）。
+    ///
+    /// <paramref name="splitSentences"/> 为真时按句末标点把文本拆成多个单元分别送翻：
+    /// 强制截断/停止尾段拿回的是「一整块」服务端定稿文本，可能包含两三句，整块送翻会让一条字幕里出现多句。
+    /// 拆出的每句仍是原文，可独立计 SL；运行中的自然断句（<c>sentence_end</c>）不拆分。
     /// </summary>
-    private void EmitUnit(string text, int sentenceId, bool forced, double endMs)
+    private void EmitUnit(string text, int sentenceId, bool forced, double endMs, bool splitSentences = false)
     {
         double startMs;
         lock (_sync)
@@ -477,21 +491,54 @@ public sealed class EarlyCommitCoordinator : IAsyncDisposable
             Interlocked.Increment(ref _forcedTruncations);
         }
 
-        Interlocked.Increment(ref _units);
-        try
+        IReadOnlyList<string> pieces = [trimmed];
+        if (splitSentences)
         {
-            _onUtterance(new RecognizedUtterance(
-                trimmed,
-                sentenceId,
-                TimeSpan.FromMilliseconds(startMs),
-                TimeSpan.FromMilliseconds(endMs),
-                _clock(),
-                forced));
+            var split = SentenceTextSplitter.Split(trimmed);
+            if (split.Count > 1)
+            {
+                pieces = split;
+                Interlocked.Add(ref _splitUnits, split.Count - 1);
+            }
         }
-        catch (Exception ex)
+
+        // 拆出的每一句按字符数分配原单元的音频区间（区间仍连续、不重叠，供段级 SL 与取证检查使用）。
+        var totalWeight = 0;
+        foreach (var piece in pieces)
         {
-            // 提交管线失败（调度器已停止等）：识别继续，异常留待会话层读取。
-            _failure ??= ex;
+            totalWeight += Math.Max(1, piece.Length);
+        }
+
+        var span = endMs - startMs;
+        var cursor = startMs;
+        var consumed = 0;
+        for (var index = 0; index < pieces.Count; index++)
+        {
+            var piece = pieces[index];
+            consumed += Math.Max(1, piece.Length);
+            var pieceEnd = index == pieces.Count - 1
+                ? endMs
+                : startMs + (span * consumed / totalWeight);
+            pieceEnd = Math.Max(pieceEnd, cursor + 1);
+            var pieceStart = cursor;
+            cursor = pieceEnd;
+
+            Interlocked.Increment(ref _units);
+            try
+            {
+                _onUtterance(new RecognizedUtterance(
+                    piece,
+                    sentenceId,
+                    TimeSpan.FromMilliseconds(pieceStart),
+                    TimeSpan.FromMilliseconds(pieceEnd),
+                    _clock(),
+                    forced));
+            }
+            catch (Exception ex)
+            {
+                // 提交管线失败（调度器已停止等）：识别继续，异常留待会话层读取。
+                _failure ??= ex;
+            }
         }
     }
 

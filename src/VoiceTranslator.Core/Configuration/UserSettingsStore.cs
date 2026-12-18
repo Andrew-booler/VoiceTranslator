@@ -32,25 +32,9 @@ public static class UserSettingsStore
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(configuration);
 
-        var directory = Path.GetDirectoryName(path);
-        if (!string.IsNullOrEmpty(directory))
-        {
-            Directory.CreateDirectory(directory);
-        }
+        var root = ReadRootMerged(path);
 
-        var root = ReadRoot(path);
-
-        Target(root, "audio", "input")["source"] = configuration.Audio.Input.Source;
-        Target(root, "audio", "vad")["speechThresholdDbfs"] = configuration.Audio.Vad.SpeechThresholdDbfs;
-        Target(root, "audio", "vad")["endSilenceMs"] = configuration.Audio.Vad.EndSilenceMs;
-        Target(root, "audio", "output")["volume"] = configuration.Audio.Output.Volume;
-        Target(root, "audio", "output")["mute"] = configuration.Audio.Output.Mute;
-        Target(root, "audio", "output")["speak"] = configuration.Audio.Output.Speak;
-        Target(root, "audio", "echo")["enabled"] = configuration.Audio.Echo.Enabled;
-        Target(root, "ui")["subtitles"] = configuration.Ui.Subtitles.ToConfigurationValue();
-        Target(root, "ui")["sourceLanguage"] = configuration.Ui.SourceLanguage.ToConfigurationValue();
-        Target(root, "ui")["sessionLog"] = configuration.Ui.SessionLog;
-        Target(root, "diagnostics")["debug"] = configuration.Diagnostics.Debug;
+        WriteSettings(root, configuration);
 
         if (apiKeys is not null)
         {
@@ -60,6 +44,73 @@ public static class UserSettingsStore
         }
 
         WriteAllTextAtomic(path, root.ToJsonString(WriteOptions));
+    }
+
+    /// <summary>
+    /// 恢复默认设置（界面上的「恢复默认设置」）：只把本界面暴露的设置项写回内置默认值，
+    /// <c>providers.*.apiKey</c> 与文件里的其它键（包括界面没暴露的键）一律保持原样（NFR-08）。
+    /// </summary>
+    public static void ResetToDefaults(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+        var root = ReadRootMerged(path);
+        WriteSettings(root, AppConfiguration.Default);
+        WriteAllTextAtomic(path, root.ToJsonString(WriteOptions));
+    }
+
+    /// <summary>
+    /// 删除已保存的密钥（设置窗口的「删除已保存的 API Key」）：只移除
+    /// <c>providers.asr/mt/tts.apiKey</c> 三个值，其余配置（含界面没暴露的键）原样保留。
+    /// 环境变量提供的密钥不在此文件里，不受影响。
+    /// </summary>
+    public static void RemoveApiKeys(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+        var root = ReadRootMerged(path);
+        foreach (var provider in ApiKeyProviders)
+        {
+            if (root["providers"] is JsonObject providers && providers[provider] is JsonObject section)
+            {
+                section.Remove("apiKey");
+            }
+        }
+
+        WriteAllTextAtomic(path, root.ToJsonString(WriteOptions));
+    }
+
+    /// <summary>支持在此文件里保存密钥的供应商（与 <see cref="ProviderApiKeys"/> 对应）。</summary>
+    public static IReadOnlyList<string> ApiKeyProviders { get; } = ["asr", "mt", "tts"];
+
+    /// <summary>把界面设置项写入根节点；不碰 providers（密钥只由 <see cref="WriteApiKey"/> 处理）。</summary>
+    private static void WriteSettings(JsonObject root, AppConfiguration configuration)
+    {
+        Target(root, "audio", "input")["source"] = configuration.Audio.Input.Source;
+        Target(root, "audio", "input")["app"] = configuration.Audio.Input.App;
+        Target(root, "audio", "vad")["speechThresholdDbfs"] = configuration.Audio.Vad.SpeechThresholdDbfs;
+        Target(root, "audio", "vad")["endSilenceMs"] = configuration.Audio.Vad.EndSilenceMs;
+        Target(root, "audio", "output")["volume"] = configuration.Audio.Output.Volume;
+        Target(root, "audio", "output")["mute"] = configuration.Audio.Output.Mute;
+        Target(root, "audio", "output")["speak"] = configuration.Audio.Output.Speak;
+        Target(root, "audio", "output")["ducking"] = configuration.Audio.Output.Ducking;
+        Target(root, "audio", "output")["channelBias"] = configuration.Audio.Output.ChannelBias;
+        Target(root, "audio", "echo")["enabled"] = configuration.Audio.Echo.Enabled;
+        Target(root, "ui")["subtitles"] = configuration.Ui.Subtitles.ToConfigurationValue();
+        Target(root, "ui")["sourceLanguage"] = configuration.Ui.SourceLanguage.ToConfigurationValue();
+        Target(root, "ui")["sessionLog"] = configuration.Ui.SessionLog;
+        Target(root, "diagnostics")["debug"] = configuration.Diagnostics.Debug;
+    }
+
+    private static JsonObject ReadRootMerged(string path)
+    {
+        var directory = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        return ReadRoot(path);
     }
 
     /// <summary>只在用户确实填了新密钥时覆盖该供应商的 apiKey；未填则保持文件原值。</summary>
