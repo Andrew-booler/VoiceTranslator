@@ -7,7 +7,13 @@ namespace VoiceTranslator.Core.Pipeline;
 /// </summary>
 public sealed class Segment
 {
-    public Segment(string id, Language sourceLanguage, TimeSpan pcmStart, TimeSpan pcmEnd)
+    public Segment(
+        string id,
+        Language sourceLanguage,
+        TimeSpan pcmStart,
+        TimeSpan pcmEnd,
+        TimeSpan? commitTriggeredAt = null,
+        bool forcedTruncation = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
         if (pcmEnd <= pcmStart)
@@ -19,6 +25,8 @@ public sealed class Segment
         SourceLanguage = sourceLanguage;
         PcmStart = pcmStart;
         PcmEnd = pcmEnd;
+        CommitTriggeredAt = commitTriggeredAt;
+        ForcedTruncation = forcedTruncation;
     }
 
     /// <summary>会话内唯一的段标识，用于日志、字幕与会话记录对齐（NFR-11）。</summary>
@@ -34,6 +42,19 @@ public sealed class Segment
 
     /// <summary>段音频在采集流中的终点偏移，即「源语音结束」的单调时刻、SL 的起算点（需求 §2）。</summary>
     public TimeSpan PcmEnd { get; }
+
+    /// <summary>
+    /// 送翻信号产生的会话时刻（提前送翻）：服务端 <c>sentence_end</c> 到达、或本地 10s 音频上限触发截断的时刻。
+    /// 逐段识别（本地切段）的段没有这个打点，为 null。它用于统计「送翻信号 → 首帧译文」，
+    /// 与 <see cref="Latency"/>（源语音结束 → 首帧译文）区分：后者仍以 <see cref="PcmEnd"/> 起算。
+    /// </summary>
+    public TimeSpan? CommitTriggeredAt { get; }
+
+    /// <summary>
+    /// 该段是否由本地强制截断产生（提前送翻的 10s 音频上限或会话停止时的尾段）。
+    /// 这类段的原文仍来自服务端终结文本，不是中间结果（见 docs/翻译流水线设计.md「提前送翻」）。
+    /// </summary>
+    public bool ForcedTruncation { get; }
 
     public SegmentState State { get; private set; } = SegmentState.Captured;
 

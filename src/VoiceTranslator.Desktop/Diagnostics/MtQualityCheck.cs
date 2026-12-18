@@ -197,7 +197,7 @@ internal static class MtQualityCheck
     }
 
     /// <summary>chrF：字符 n-gram（n=1..6）平均精确率/召回率的 β=2 F 值；先去掉空白与标点并折叠大小写。</summary>
-    private static double ChrF(string hypothesis, string reference, int order = 6, double beta = 2)
+    internal static double ChrF(string hypothesis, string reference, int order = 6, double beta = 2)
     {
         var hyp = Normalize(hypothesis);
         var refText = Normalize(reference);

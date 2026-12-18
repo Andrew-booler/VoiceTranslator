@@ -42,6 +42,16 @@ public sealed record AsrConfiguration
 
     public const string DefaultEndpoint = "";
 
+    /// <summary>
+    /// 提前送翻的服务端断句静音阈值（<c>max_sentence_silence</c>）默认值。
+    /// 300/400/500ms 对比实验（2026-12-18）里 400ms 的分段译文与整段持平、提前量约 7.4s，
+    /// 300ms 过切、500ms 接近整段，详见 docs/实施记录。
+    /// </summary>
+    public const int DefaultMaxSentenceSilence = 400;
+
+    /// <summary>提前送翻的音频级上限默认值（秒）：累计音频满该时长仍无终结事件就强制截断。</summary>
+    public const int DefaultMaxUtteranceSeconds = 10;
+
     /// <summary>aliyun（Fun-ASR realtime）/ tencent / stub。</summary>
     public string Type { get; init; } = DefaultType;
 
@@ -50,6 +60,15 @@ public sealed record AsrConfiguration
 
     /// <summary>端点覆盖；空串表示使用适配器内置的官方默认端点。</summary>
     public string Endpoint { get; init; } = DefaultEndpoint;
+
+    /// <summary>
+    /// 服务端断句静音阈值（提前送翻）：它就是「送翻信号」的产生条件，200–6000ms。
+    /// 逐段识别（tencent / stub / 本地切段路径）不使用该值。
+    /// </summary>
+    public int MaxSentenceSilence { get; init; } = DefaultMaxSentenceSilence;
+
+    /// <summary>提前送翻的音频级上限（秒）：3–30，默认 10。</summary>
+    public int MaxUtteranceSeconds { get; init; } = DefaultMaxUtteranceSeconds;
 
     public string ApiKey { get; init; } = string.Empty;
 
