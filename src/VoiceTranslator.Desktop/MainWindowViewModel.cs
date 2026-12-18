@@ -21,7 +21,6 @@ public partial class MainWindowViewModel : ObservableObject
     private readonly ConfigurationLoadResult _loadResult;
     private readonly DispatcherTimer _pollTimer;
     private readonly SubtitleHistory _subtitleHistory = new();
-    private readonly HashSet<string> _renderedSegments = new(StringComparer.Ordinal);
 
     private AppConfiguration _configuration;
     private VoiceSession? _session;
@@ -488,7 +487,6 @@ public partial class MainWindowViewModel : ObservableObject
             session.Start();
 
             _session = session;
-            _renderedSegments.Clear();
             _subtitleHistory.Clear();
             SubtitleText = string.Empty;
             _sessionStartedAt = DateTimeOffset.Now;
@@ -956,28 +954,8 @@ public partial class MainWindowViewModel : ObservableObject
 
     private void UpdateSubtitles(VoiceSessionSnapshot snapshot)
     {
-        var mode = ResolveSubtitleMode();
-        var added = false;
-
-        foreach (var segment in snapshot.SegmentSummaries)
-        {
-            if (_renderedSegments.Contains(segment.Id) || string.IsNullOrWhiteSpace(segment.TranslatedText))
-            {
-                continue;
-            }
-
-            var line = SubtitleFormatter.Format(segment, mode);
-            if (line.Length == 0)
-            {
-                continue;
-            }
-
-            _subtitleHistory.Add(line);
-            _renderedSegments.Add(segment.Id);
-            added = true;
-        }
-
-        if (added)
+        // 按段序装配（SubtitleHistory 内部等齐）：并发翻译完成先后不得颠倒历史行。
+        if (_subtitleHistory.Append(snapshot.SegmentSummaries, ResolveSubtitleMode()))
         {
             SubtitleText = string.Join("\n\n", _subtitleHistory.Lines);
         }
