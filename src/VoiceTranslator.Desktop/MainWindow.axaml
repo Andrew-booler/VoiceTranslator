@@ -1,6 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:VoiceTranslator.Desktop"
+        xmlns:ui="using:VoiceTranslator.Desktop"
         x:Class="VoiceTranslator.Desktop.MainWindow"
         x:DataType="vm:MainWindowViewModel"
         Title="VoiceTranslator 语音翻译"
@@ -129,11 +130,14 @@
         <!-- 字幕区：没有字幕时显示空状态占位 -->
         <Border Grid.Row="2" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="8" Padding="14">
             <Grid>
-                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                <!-- 滚动策略与字幕浮窗共用 SubtitleAutoScroll：新行自动贴底，用户上翻时不抢回 -->
+                <ScrollViewer x:Name="SubtitleScroll"
+                              VerticalScrollBarVisibility="Auto"
+                              ui:SubtitleAutoScroll.IsEnabled="True">
                     <TextBlock Text="{Binding SubtitleText}"
                                TextWrapping="Wrap"
                                FontSize="18"
-                               LineHeight="28" />
+                               LineHeight="24" />
                 </ScrollViewer>
                 <TextBlock Text="{Binding SubtitlePlaceholder}"
                            IsVisible="{Binding ShowSubtitlePlaceholder}"

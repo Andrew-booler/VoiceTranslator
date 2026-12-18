@@ -1,6 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:VoiceTranslator.Desktop"
+        xmlns:ui="using:VoiceTranslator.Desktop"
         x:Class="VoiceTranslator.Desktop.SubtitleWindow"
         x:DataType="vm:MainWindowViewModel"
         Title="VoiceTranslator 字幕"
@@ -16,9 +17,11 @@
     <Grid RowDefinitions="*,Auto" Margin="18" PointerPressed="DragArea_PointerPressed">
         <!-- 字幕区：Panel 给 ScrollViewer 一个确定视口，避免文本在某些布局下量成 0 高度而不绘制 -->
         <Panel Grid.Row="0">
+            <!-- 滚动策略与主窗口共用 SubtitleAutoScroll：新行自动贴底，用户上翻时不抢回 -->
             <ScrollViewer x:Name="SubtitleScroll"
                           HorizontalScrollBarVisibility="Disabled"
-                          VerticalScrollBarVisibility="Auto">
+                          VerticalScrollBarVisibility="Auto"
+                          ui:SubtitleAutoScroll.IsEnabled="True">
                 <TextBlock Text="{Binding SubtitleText}"
                            Foreground="White"
                            FontSize="26"
