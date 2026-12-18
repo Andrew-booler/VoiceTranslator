@@ -122,9 +122,38 @@ public partial class MainWindowViewModel : ObservableObject
     [ObservableProperty]
     private string _recordFileName = string.Empty;
 
-    /// <summary>设置区「高级（一般不用改）」是否展开（用复选框控制，避免嵌套折叠面板点不开）。</summary>
+    /// <summary>设置窗口「高级（一般不用改）」是否展开（用复选框控制，避免嵌套折叠面板点不开）。</summary>
     [ObservableProperty]
     private bool _showAdvancedSettings;
+
+    /// <summary>设置窗口里新填的识别密钥。初始为空：已保存的密钥不回显明文（NFR-08）。</summary>
+    [ObservableProperty]
+    private string _asrApiKeyInput = string.Empty;
+
+    /// <summary>设置窗口里新填的翻译密钥；留空表示不改。</summary>
+    [ObservableProperty]
+    private string _mtApiKeyInput = string.Empty;
+
+    /// <summary>设置窗口里新填的合成密钥；留空表示不改。</summary>
+    [ObservableProperty]
+    private string _ttsApiKeyInput = string.Empty;
+
+    /// <summary>密钥状态（只含「配没配 / 来源 / 末几位」，不含完整密钥）。</summary>
+    [ObservableProperty]
+    private string _asrApiKeyStatus = string.Empty;
+
+    [ObservableProperty]
+    private string _mtApiKeyStatus = string.Empty;
+
+    [ObservableProperty]
+    private string _ttsApiKeyStatus = string.Empty;
+
+    /// <summary>保存失败的提示（设置窗口内可见；同时也会写进告警区）。</summary>
+    [ObservableProperty]
+    private string _saveErrorText = string.Empty;
+
+    [ObservableProperty]
+    private bool _hasSaveError;
 
     /// <summary>字幕区空状态占位：没有字幕时告诉用户现在在等什么。</summary>
     [ObservableProperty]
@@ -206,6 +235,7 @@ public partial class MainWindowViewModel : ObservableObject
         SessionLogEnabled = _configuration.Ui.SessionLog;
         SpeechThresholdDbfs = _configuration.Audio.Vad.SpeechThresholdDbfs;
         EndSilenceMs = _configuration.Audio.Vad.EndSilenceMs;
+        RefreshApiKeyStatus();
 
         _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
         _pollTimer.Tick += (_, _) => Poll();
@@ -278,6 +308,12 @@ public partial class MainWindowViewModel : ObservableObject
 
     partial void OnEndSilenceMsChanged(double value) => MarkSettingsChanged();
 
+    partial void OnAsrApiKeyInputChanged(string value) => MarkSettingsChanged();
+
+    partial void OnMtApiKeyInputChanged(string value) => MarkSettingsChanged();
+
+    partial void OnTtsApiKeyInputChanged(string value) => MarkSettingsChanged();
+
     /// <summary>设置改动即提示「未保存」：保存按钮常驻可点，避免以为改完就生效。</summary>
     private void MarkSettingsChanged()
     {
@@ -289,7 +325,40 @@ public partial class MainWindowViewModel : ObservableObject
         HasUnsavedChanges = true;
         HasSaveConfirmation = false;
         SaveConfirmationText = string.Empty;
+        HasSaveError = false;
+        SaveErrorText = string.Empty;
         SettingsHint = "有未保存的更改：点「保存设置」后生效（音量与静音已即时生效）。";
+    }
+
+    /// <summary>密钥状态文案：只显示来源与末几位，绝不回显完整密钥（NFR-08）。</summary>
+    private void RefreshApiKeyStatus()
+    {
+        var providers = _configuration.Providers;
+        AsrApiKeyStatus = ApiKeyStatusText.Describe(providers.Asr.ApiKey, providers.Asr.ApiKeySource, ConfigurationLoader.AsrApiKeyVariable);
+        MtApiKeyStatus = ApiKeyStatusText.Describe(providers.Mt.ApiKey, providers.Mt.ApiKeySource, ConfigurationLoader.MtApiKeyVariable);
+        TtsApiKeyStatus = ApiKeyStatusText.Describe(providers.Tts.ApiKey, providers.Tts.ApiKeySource, ConfigurationLoader.TtsApiKeyVariable);
+    }
+
+    /// <summary>把用户新填的密钥并入内存配置（下次开始会话即生效），来源记为「用户配置」。</summary>
+    private static AppConfiguration ApplyApiKeys(AppConfiguration configuration, ProviderApiKeys keys)
+    {
+        var providers = configuration.Providers;
+
+        return configuration with
+        {
+            Providers = providers with
+            {
+                Asr = keys.Asr is { } asr
+                    ? providers.Asr with { ApiKey = asr, ApiKeySource = ApiKeySource.UserFile }
+                    : providers.Asr,
+                Mt = keys.Mt is { } mt
+                    ? providers.Mt with { ApiKey = mt, ApiKeySource = ApiKeySource.UserFile }
+                    : providers.Mt,
+                Tts = keys.Tts is { } tts
+                    ? providers.Tts with { ApiKey = tts, ApiKeySource = ApiKeySource.UserFile }
+                    : providers.Tts,
+            },
+        };
     }
 
     /// <summary>字幕区空状态：运行时说明「正在监听」，空闲时说明如何开始。</summary>
@@ -513,6 +582,8 @@ public partial class MainWindowViewModel : ObservableObject
     [RelayCommand]
     private void SaveSettings()
     {
+        var apiKeys = ProviderApiKeys.FromInputs(AsrApiKeyInput, MtApiKeyInput, TtsApiKeyInput);
+
         var audio = _configuration.Audio with
         {
             Input = _configuration.Audio.Input with { Source = InputSourceOption.Value, App = TargetApp.Trim() },
@@ -531,20 +602,55 @@ public partial class MainWindowViewModel : ObservableObject
             SessionLog = SessionLogEnabled,
         };
         _configuration = _configuration with { Audio = audio, Ui = ui };
+        HasSaveError = false;
+        SaveErrorText = string.Empty;
 
         try
         {
-            UserSettingsStore.Save(_loadResult.UserConfigurationPath, _configuration);
+            // 密钥只写用户配置（合并且保留其它键）；没填的供应商不动原有值。
+            UserSettingsStore.Save(_loadResult.UserConfigurationPath, _configuration, apiKeys);
+
+            if (apiKeys.HasAny)
+            {
+                _configuration = ApplyApiKeys(_configuration, apiKeys);
+
+                // 清空输入框：保存后不再保留明文，也不用回显已保存的密钥（NFR-08）。
+                AsrApiKeyInput = string.Empty;
+                MtApiKeyInput = string.Empty;
+                TtsApiKeyInput = string.Empty;
+                RefreshApiKeyStatus();
+                RefreshStartupAlert();
+            }
+
             HasUnsavedChanges = false;
             SaveConfirmationText = "已保存，下次开始会话生效";
             HasSaveConfirmation = true;
-            SettingsHint = "已保存，下次开始会话生效。";
+            SettingsHint = apiKeys.HasAny
+                ? "已保存，下次开始会话生效；密钥只写进用户配置，界面不回显。"
+                : "已保存，下次开始会话生效。";
             StatusBarText = BuildStatusBar(_session?.CaptureSnapshot(), IsRunning);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             SettingsHint = "设置未保存。";
+            SaveErrorText = $"保存失败，设置没有写入：{ex.Message}";
+            HasSaveError = true;
             SetAlert($"保存设置失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>密钥补齐后清掉「还缺密钥」的启动告警（运行中不覆盖会话告警）。</summary>
+    private void RefreshStartupAlert()
+    {
+        _startupAlert = !HasAllApiKeys()
+            ? MissingKeysMessage()
+            : _loadResult.Warnings.Count > 0
+                ? "配置告警：" + string.Join("；", _loadResult.Warnings)
+                : null;
+
+        if (!IsRunning)
+        {
+            SetAlert(_startupAlert);
         }
     }
 
@@ -711,7 +817,7 @@ public partial class MainWindowViewModel : ObservableObject
             missing.Add("合成");
         }
 
-        return $"还缺这些密钥（{string.Join("、", missing)}）：把它们写进用户配置或设置环境变量后重启程序即可。";
+        return $"还缺这些密钥（{string.Join("、", missing)}）：点「设置」填入并保存即可开始会话（也支持用环境变量提供）。";
     }
 
     /// <summary>停止时按配置写会话记录（FR-506）：一行一段的文本文件；关闭时不产生任何文件。返回写入路径。</summary>

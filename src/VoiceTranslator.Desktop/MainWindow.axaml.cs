@@ -27,6 +27,9 @@ public partial class MainWindow : Window
     private NativeMenuItem? _muteItem;
     private NativeMenuItem? _subtitleItem;
     private SubtitleWindow? _subtitleWindow;
+
+    /// <summary>独立设置窗口：点顶部「设置」打开，同一时刻只保留一个实例。</summary>
+    private SettingsWindow? _settingsWindow;
     private DispatcherTimer? _hotkeyTimer;
     private MainWindowViewModel? _viewModel;
     private bool _sessionKeyDown;
@@ -191,6 +194,9 @@ public partial class MainWindow : Window
         _subtitleWindow?.Close();
         _subtitleWindow = null;
 
+        _settingsWindow?.Close();
+        _settingsWindow = null;
+
         if (_trayIcon is not null)
         {
             _trayIcon.IsVisible = false;
@@ -231,6 +237,26 @@ public partial class MainWindow : Window
     }
 
     private void ToggleSubtitleWindow_Click(object? sender, RoutedEventArgs e) => ToggleSubtitleWindow();
+
+    /// <summary>打开独立设置窗口（密钥、音源、字幕、播报等），已打开时直接切到前台。</summary>
+    private void OpenSettings_Click(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel viewModel)
+        {
+            return;
+        }
+
+        if (_settingsWindow is null)
+        {
+            _settingsWindow = new SettingsWindow { DataContext = viewModel };
+            _settingsWindow.Closed += (_, _) => _settingsWindow = null;
+            _settingsWindow.Show(this);
+        }
+        else
+        {
+            _settingsWindow.Activate();
+        }
+    }
 
     /// <summary>托盘（FR-503）：显示主窗口、开始/停止、静音、字幕浮窗与退出；图标缺失时不影响主界面。</summary>
     private void CreateTrayIcon(MainWindowViewModel viewModel)
@@ -332,15 +358,6 @@ public partial class MainWindow : Window
         {
             // 加固：曾有反馈「浮窗里文本已有但屏幕不重绘」，字幕变化时主动请求一次重绘。
             _subtitleWindow?.InvalidateVisual();
-        }
-
-        if (e.PropertyName == nameof(MainWindowViewModel.ShowAdvancedSettings) && viewModel.ShowAdvancedSettings)
-        {
-            // 展开高级项后把它滚进可视区：新展开的内容在设置区下方，容易落在可视范围外。
-            // 等 IsVisible 生效、布局完成后再滚动，否则 BringIntoView 用的是旧布局。
-            Dispatcher.UIThread.Post(
-                () => AdvancedSettingsPanel?.BringIntoView(),
-                DispatcherPriority.Loaded);
         }
     }
 

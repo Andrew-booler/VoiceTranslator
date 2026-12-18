@@ -5,8 +5,8 @@ using System.Text.Json.Nodes;
 namespace VoiceTranslator.Core.Configuration;
 
 /// <summary>
-/// 界面设置的持久化（FR-601、FR-603）：只写用户可编辑的非密钥项到用户配置文件，
-/// 保留文件里已有的密钥与其他未知键，绝不把密钥写回（NFR-08）。
+/// 界面设置的持久化（FR-601、FR-603）：把设置项写入用户配置文件，保留文件里已有的其它键（含未在本界面暴露的键）。
+/// 密钥只有用户**在设置窗口里新填**时才写（<see cref="ProviderApiKeys"/>），其余情况一律不动原值（NFR-08）。
 /// 写入的内容在下次会话/下次启动时由 <see cref="ConfigurationLoader"/> 读回，因此生效时机统一为「下次会话生效」。
 /// </summary>
 public static class UserSettingsStore
@@ -25,8 +25,9 @@ public static class UserSettingsStore
     /// <summary>
     /// 保存界面设置。文件不存在时创建；文件损坏时抛出 <see cref="InvalidOperationException"/> 而不覆盖，
     /// 避免把用户已有的密钥一起丢掉（FR-601「配置损坏时回退默认值并提示」由调用方提示）。
+    /// <paramref name="apiKeys"/> 非空时把用户新填的密钥一并写入（为 null 的供应商不动）。
     /// </summary>
-    public static void Save(string path, AppConfiguration configuration)
+    public static void Save(string path, AppConfiguration configuration, ProviderApiKeys? apiKeys = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(configuration);
@@ -50,7 +51,52 @@ public static class UserSettingsStore
         Target(root, "ui")["sourceLanguage"] = configuration.Ui.SourceLanguage.ToConfigurationValue();
         Target(root, "ui")["sessionLog"] = configuration.Ui.SessionLog;
 
-        File.WriteAllText(path, root.ToJsonString(WriteOptions), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        if (apiKeys is not null)
+        {
+            WriteApiKey(root, "asr", apiKeys.Asr);
+            WriteApiKey(root, "mt", apiKeys.Mt);
+            WriteApiKey(root, "tts", apiKeys.Tts);
+        }
+
+        WriteAllTextAtomic(path, root.ToJsonString(WriteOptions));
+    }
+
+    /// <summary>只在用户确实填了新密钥时覆盖该供应商的 apiKey；未填则保持文件原值。</summary>
+    private static void WriteApiKey(JsonObject root, string provider, string? apiKey)
+    {
+        if (apiKey is null)
+        {
+            return;
+        }
+
+        Target(root, "providers", provider)["apiKey"] = apiKey;
+    }
+
+    /// <summary>
+    /// 先写同目录临时文件再替换：写一半失败时原文件仍然可用，不会把已有密钥弄丢。
+    /// </summary>
+    private static void WriteAllTextAtomic(string path, string content)
+    {
+        var temporary = path + ".tmp-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            File.WriteAllText(temporary, content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temporary))
+            {
+                try
+                {
+                    File.Delete(temporary);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // 临时文件删不掉不影响结果：真正的配置已经写好或已回退到原文件。
+                }
+            }
+        }
     }
 
     private static JsonObject ReadRoot(string path)

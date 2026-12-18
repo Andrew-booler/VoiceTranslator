@@ -78,6 +78,61 @@ public sealed class UserSettingsStoreTests : IDisposable
     }
 
     [Fact]
+    public void Save_With_New_Api_Keys_Writes_Only_Those_And_Keeps_Other_Keys()
+    {
+        File.WriteAllText(_userPath, """
+            {
+              "providers": { "asr": { "apiKey": "old-asr" }, "mt": { "apiKey": "old-mt" } },
+              "custom": { "keep": "me" }
+            }
+            """);
+
+        UserSettingsStore.Save(
+            _userPath,
+            AppConfiguration.Default,
+            ProviderApiKeys.FromInputs("  new-asr  ", null, "new-tts"));
+
+        var content = File.ReadAllText(_userPath);
+        Assert.Contains("new-asr", content, StringComparison.Ordinal);
+        Assert.Contains("new-tts", content, StringComparison.Ordinal);
+        Assert.Contains("old-mt", content, StringComparison.Ordinal);
+        Assert.Contains("\"keep\": \"me\"", content, StringComparison.Ordinal);
+        Assert.DoesNotContain("old-asr", content, StringComparison.Ordinal);
+
+        // 只留用户配置文件，原子写的临时文件不残留。
+        Assert.Single(Directory.GetFiles(_directory));
+
+        var loaded = Load().Configuration.Providers;
+        Assert.Equal("new-asr", loaded.Asr.ApiKey);
+        Assert.Equal(ApiKeySource.UserFile, loaded.Asr.ApiKeySource);
+        Assert.Equal("old-mt", loaded.Mt.ApiKey);
+        Assert.Equal("new-tts", loaded.Tts.ApiKey);
+        Assert.Equal(ApiKeySource.UserFile, loaded.Tts.ApiKeySource);
+    }
+
+    [Fact]
+    public void Save_With_Blank_Api_Key_Input_Keeps_Existing_Keys()
+    {
+        File.WriteAllText(_userPath, """{ "providers": { "asr": { "apiKey": "old-asr" } } }""");
+
+        var keys = ProviderApiKeys.FromInputs("   ", null, string.Empty);
+        Assert.False(keys.HasAny);
+
+        UserSettingsStore.Save(_userPath, AppConfiguration.Default, keys);
+
+        Assert.Contains("old-asr", File.ReadAllText(_userPath), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ProviderApiKeys_ToString_Does_Not_Leak_Key_Values()
+    {
+        var text = ProviderApiKeys.FromInputs("secret-asr-value-0001", null, "secret-tts-value-0002").ToString();
+
+        Assert.DoesNotContain("secret", text, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("未改", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Corrupt_User_File_Is_Not_Overwritten()
     {
         const string corrupt = "{ \"providers\": { \"asr\": ";
