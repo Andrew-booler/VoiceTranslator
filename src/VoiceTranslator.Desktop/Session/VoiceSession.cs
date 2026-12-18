@@ -67,6 +67,24 @@ internal sealed record VoiceSessionSnapshot
     /// <summary>停止时开口段是否被补成了段（短于最短有效时长会丢弃，Q-14）。</summary>
     public bool StopOpenSegmentFlushed { get; init; }
 
+    /// <summary>提前送翻：已送翻的单元数（本地 VAD 切段路径下为 0）。</summary>
+    public long CommitUnits { get; init; }
+
+    /// <summary>提前送翻：因 10s 音频上限或停止而强制终结的次数。</summary>
+    public long CommitForcedTruncations { get; init; }
+
+    /// <summary>提前送翻：送帧队列积压丢弃的 20ms 帧数（D-02：不追补）。</summary>
+    public long CommitDroppedFrames { get; init; }
+
+    /// <summary>提前送翻：已开启的识别任务数（10s 截断会重开任务，连接复用）。</summary>
+    public long CommitSessions { get; init; }
+
+    /// <summary>提前送翻：finish-task 等待服务端终结超时的次数（超时即不产出尾段，避免半截字幕）。</summary>
+    public long CommitFinishTimeouts { get; init; }
+
+    /// <summary>提前送翻：识别链路失败原因；正常为 null。</summary>
+    public string? CommitFailure { get; init; }
+
     /// <summary>停止宽限上限（Q-14：约 1.5s 有界宽限）。</summary>
     public TimeSpan StopGrace { get; init; }
 
@@ -154,6 +172,7 @@ internal sealed class VoiceSession : IAsyncDisposable
     private WasapiPcmPlayer? _player;
     private PlaybackQueue? _queue;
     private SegmentScheduler? _scheduler;
+    private EarlyCommitCoordinator? _commit;
     private PlaybackPump? _pump;
     private CancellationTokenSource? _stop;
     private CancellationTokenSource? _intake;
@@ -166,6 +185,7 @@ internal sealed class VoiceSession : IAsyncDisposable
     private bool _providersDisposed;
     private long _submitted;
     private long _unsubmittedDropped;
+    private long _utteranceSequence;
     private TimeSpan _stopOpenSegment;
     private bool _stopOpenSegmentFlushed;
     private TimeSpan _stopGraceElapsed;
@@ -318,7 +338,16 @@ internal sealed class VoiceSession : IAsyncDisposable
             _deviceWatchTask = Task.Run(() => WatchDefaultDevice(intakeToken), intakeToken);
 
             // 采集启动后再建切句装配：段的时间原点与会话时钟、采集流起点对齐。
-            var feed = new CaptureSegmentFeed(capture.Buffer, audio.Vad.ToVadOptions(), () => _clock.Elapsed, _language);
+            // 提前送翻（识别器实现 IStreamingSpeechRecognizer 时）：本地 VAD 不再切段，整帧直接交给识别协调器，
+            // 断句口径统一到服务端的 max_sentence_silence（docs/翻译流水线设计.md「提前送翻」）。
+            var commit = CreateEarlyCommit();
+            _commit = commit;
+            var feed = new CaptureSegmentFeed(
+                capture.Buffer,
+                audio.Vad.ToVadOptions(),
+                () => _clock.Elapsed,
+                _language,
+                frameSink: commit is null ? null : frame => commit.Accept(frame));
             _feed = feed;
 
             var pump = new PlaybackPump(
@@ -343,13 +372,22 @@ internal sealed class VoiceSession : IAsyncDisposable
                 IsBackground = true,
                 Name = "vt-capture-vad",
             };
-            _dispatchThread = new Thread(() => DispatchLoop(feed, intakeToken))
-            {
-                IsBackground = true,
-                Name = "vt-segment-dispatch",
-            };
             _captureThread.Start();
-            _dispatchThread.Start();
+
+            if (_commit is null)
+            {
+                _dispatchThread = new Thread(() => DispatchLoop(_feed, intakeToken))
+                {
+                    IsBackground = true,
+                    Name = "vt-segment-dispatch",
+                };
+                _dispatchThread.Start();
+            }
+            else
+            {
+                // 送翻单元由协调器直接回调提交，不再需要段通道分发线程。
+                _ = _commit.RunAsync(intakeToken);
+            }
 
             _logObserver = new SessionLogObserver(
                 _sessionId,
@@ -389,6 +427,7 @@ internal sealed class VoiceSession : IAsyncDisposable
             capture?.Dispose();
             _capture = null;
             _scheduler = null;
+            _commit = null;
             _queue = null;
             _pump = null;
             _pumpTask = null;
@@ -425,19 +464,33 @@ internal sealed class VoiceSession : IAsyncDisposable
         var feed = _feed;
         if (feed is not null)
         {
-            // Q-14 方案 b：先把环形缓冲里剩下的整帧喂完，再把 VAD 开口段 Flush 成段，
-            // 然后让通道里已切出的段照常提交——「说完最后一句立刻点停止」不再必然丢句。
+            // Q-14 方案 b：先把环形缓冲里剩下的整帧喂完，再收尾成段，
+            // 然后让已切出（或已终结）的段照常提交——「说完最后一句立刻点停止」不再必然丢句。
             feed.Pump();
-            var flush = feed.Flush();
-            _stopOpenSegment = flush.OpenSegment;
-            _stopOpenSegmentFlushed = flush.EmittedSegments > 0;
-            SubmitRemainingSegments(feed);
 
-            RuntimeLog.Info(
-                LogArea.Shutdown,
-                $"[{_sessionId}] 停止收尾：VAD 开口段 {flush.OpenSegment.TotalSeconds:F2}s"
-                + $"（{(flush.EmittedSegments > 0 ? $"已补成 {flush.EmittedSegments} 段" : "未达到成段时长")}），"
-                + $"通道残留 {feed.ChannelPending} 段，累计提交 {Interlocked.Read(ref _submitted)} 段。");
+            if (_commit is not null)
+            {
+                // 提前送翻：尾段由服务端终结文本决定（finish-task 取回），不是本地 VAD 的静音判定。
+                await _commit.StopAsync().ConfigureAwait(false);
+
+                RuntimeLog.Info(
+                    LogArea.Shutdown,
+                    $"[{_sessionId}] 停止收尾（提前送翻）：尾段由服务端终结文本决定，"
+                    + $"送翻单元 {_commit.Units} 个，累计提交 {Interlocked.Read(ref _submitted)} 段。");
+            }
+            else
+            {
+                var flush = feed.Flush();
+                _stopOpenSegment = flush.OpenSegment;
+                _stopOpenSegmentFlushed = flush.EmittedSegments > 0;
+                SubmitRemainingSegments(feed);
+
+                RuntimeLog.Info(
+                    LogArea.Shutdown,
+                    $"[{_sessionId}] 停止收尾：VAD 开口段 {flush.OpenSegment.TotalSeconds:F2}s"
+                    + $"（{(flush.EmittedSegments > 0 ? $"已补成 {flush.EmittedSegments} 段" : "未达到成段时长")}），"
+                    + $"通道残留 {feed.ChannelPending} 段，累计提交 {Interlocked.Read(ref _submitted)} 段。");
+            }
         }
 
         // 有界宽限：最多 StopGraceDuration，等已切出与在飞的段到达终态；超时后按 FR-501 强制收尾。
@@ -499,6 +552,11 @@ internal sealed class VoiceSession : IAsyncDisposable
             _logObserver = null;
         }
 
+        if (_commit is not null)
+        {
+            await _commit.DisposeAsync().ConfigureAwait(false);
+        }
+
         _clock.Stop();
 
         _ducker?.Dispose();
@@ -518,6 +576,7 @@ internal sealed class VoiceSession : IAsyncDisposable
         _player = null;
         _queue = null;
         _scheduler = null;
+        _commit = null;
         _pump = null;
         _stop.Dispose();
         _stop = null;
@@ -583,6 +642,54 @@ internal sealed class VoiceSession : IAsyncDisposable
                     "会话停止：调度器已结束，该段未提交管线（FR-501）。");
                 Interlocked.Increment(ref _unsubmittedDropped);
             }
+        }
+    }
+
+    /// <summary>
+    /// 提前送翻协调器：识别器支持流式会话时创建，本地 VAD 随之退化为「不切段」。
+    /// 断句阈值与 10s 音频上限来自 <c>providers.asr.maxSentenceSilence</c> / <c>providers.asr.maxUtteranceSeconds</c>。
+    /// </summary>
+    private EarlyCommitCoordinator? CreateEarlyCommit()
+    {
+        if (_recognizer is not IStreamingSpeechRecognizer streaming)
+        {
+            return null;
+        }
+
+        var asr = _configuration.Providers.Asr;
+        var options = new EarlyCommitOptions
+        {
+            MaxSentenceSilenceMs = asr.MaxSentenceSilence,
+            MaxUtterance = TimeSpan.FromSeconds(asr.MaxUtteranceSeconds),
+            StopGrace = StopGraceDuration,
+        };
+
+        return new EarlyCommitCoordinator(streaming, options, SubmitUtterance, () => _clock.Elapsed);
+    }
+
+    /// <summary>把送翻单元提交给管线：段由单元产出，音频区间与送翻信号时刻都来自协调器。</summary>
+    private void SubmitUtterance(RecognizedUtterance utterance)
+    {
+        var segment = new Segment(
+            $"u-{Interlocked.Increment(ref _utteranceSequence):D6}",
+            _language,
+            utterance.PcmStart,
+            utterance.PcmEnd,
+            utterance.TriggeredAt,
+            utterance.Forced);
+
+        try
+        {
+            _scheduler!.SubmitRecognized(segment, utterance.Text);
+            Interlocked.Increment(ref _submitted);
+        }
+        catch (InvalidOperationException)
+        {
+            segment.Drop(
+                SegmentDropReason.SessionStopped,
+                _clock.Elapsed,
+                "会话停止：调度器已结束，该送翻单元未提交管线（FR-501）。");
+            Interlocked.Increment(ref _unsubmittedDropped);
         }
     }
 
@@ -845,6 +952,12 @@ internal sealed class VoiceSession : IAsyncDisposable
             UnsubmittedDropped = Interlocked.Read(ref _unsubmittedDropped),
             StopOpenSegment = _stopOpenSegment,
             StopOpenSegmentFlushed = _stopOpenSegmentFlushed,
+            CommitUnits = _commit?.Units ?? 0,
+            CommitForcedTruncations = _commit?.ForcedTruncations ?? 0,
+            CommitDroppedFrames = _commit?.DroppedFrames ?? 0,
+            CommitSessions = _commit?.Sessions ?? 0,
+            CommitFinishTimeouts = _commit?.FinishTimeouts ?? 0,
+            CommitFailure = _commit?.Failure?.Message,
             StopGrace = StopGraceDuration,
             StopGraceElapsed = _stopGraceElapsed,
             StoppedDrops = segments.Count(segment => segment.DropReason == SegmentDropReason.SessionStopped),

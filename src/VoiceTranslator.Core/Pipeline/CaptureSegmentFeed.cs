@@ -33,6 +33,7 @@ public sealed class CaptureSegmentFeed
     private readonly Func<TimeSpan> _clock;
     private readonly Language _language;
     private readonly string _idPrefix;
+    private readonly Action<ReadOnlyMemory<byte>>? _frameSink;
     private readonly byte[] _frame = new byte[FrameBytes];
     private readonly Queue<Segment> _recentEvicted = new();
 
@@ -47,13 +48,18 @@ public sealed class CaptureSegmentFeed
     /// <param name="sourceLanguage">段的源语言，默认英文（英→中，2026-12-18 修订的默认方向）。</param>
     /// <param name="channelCapacity">段通道容量，默认 4 段（§4.1）。</param>
     /// <param name="segmentIdPrefix">段 id 前缀，默认 <c>s</c>。</param>
+    /// <param name="frameSink">
+    /// 提前送翻模式的帧消费者：提供后 <see cref="Pump"/> 只把整帧交给它，不再跑本地 VAD 切段
+    /// （断句口径统一到服务端，见 docs/翻译流水线设计.md「提前送翻」）。为 null 时走原有 VAD 切段路径。
+    /// </param>
     public CaptureSegmentFeed(
         PcmRingBuffer buffer,
         VadOptions? options = null,
         Func<TimeSpan>? clock = null,
         Language sourceLanguage = Language.En,
         int channelCapacity = SegmentChannel.DefaultCapacity,
-        string segmentIdPrefix = "s")
+        string segmentIdPrefix = "s",
+        Action<ReadOnlyMemory<byte>>? frameSink = null)
     {
         ArgumentNullException.ThrowIfNull(buffer);
 
@@ -61,6 +67,7 @@ public sealed class CaptureSegmentFeed
         _channel = new SegmentChannel(channelCapacity);
         _language = sourceLanguage;
         _idPrefix = segmentIdPrefix;
+        _frameSink = frameSink;
 
         if (clock is null)
         {
@@ -112,9 +119,29 @@ public sealed class CaptureSegmentFeed
     /// <summary>
     /// 从环形缓冲取走当前可用的全部整帧并送入 VAD，把本次新切出的段写入通道。
     /// 不阻塞、不做 I/O；返回本次**切出的段数**（含因通道满被挤出的段）。
+    /// 提前送翻模式（构造时给了 frameSink）下改为把整帧交给帧消费者、不切段，返回 0。
     /// </summary>
     public int Pump()
     {
+        if (_frameSink is not null)
+        {
+            var fed = 0;
+            while (_buffer.AvailableBytes >= FrameBytes)
+            {
+                var read = _buffer.Read(_frame);
+                if (read <= 0)
+                {
+                    break;
+                }
+
+                _frameSink(_frame.AsMemory(0, read));
+                fed++;
+            }
+
+            Interlocked.Add(ref _framesPumped, fed);
+            return 0;
+        }
+
         var frames = 0;
         while (_buffer.AvailableBytes >= FrameBytes)
         {

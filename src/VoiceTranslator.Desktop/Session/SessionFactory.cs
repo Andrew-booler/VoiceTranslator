@@ -24,7 +24,8 @@ internal static class SessionFactory
         var recognizer = new AliyunSpeechRecognizer(
             providers.Asr.ApiKey,
             AliyunSpeechRecognizer.DefaultModel,
-            ResolveEndpoint(providers.Asr.Endpoint, AliyunSpeechRecognizer.DefaultEndpoint));
+            ResolveEndpoint(providers.Asr.Endpoint, AliyunSpeechRecognizer.DefaultEndpoint),
+            providers.Asr.MaxSentenceSilence);
         var translator = new AliyunTranslator(providers.Mt.ApiKey, providers.Mt.Type);
 
         var synthesizers = new List<ISpeechSynthesizer>();

@@ -18,7 +18,9 @@ internal static class ConfigCheck
 
         PrintProvider("providers.asr", configuration.Providers.Asr.Type, configuration.Providers.Asr.ApiKeySource,
             $"appId={(string.IsNullOrWhiteSpace(configuration.Providers.Asr.AppId) ? "未配置" : "已配置")}, "
-            + $"endpoint={(string.IsNullOrWhiteSpace(configuration.Providers.Asr.Endpoint) ? "适配器内置默认" : configuration.Providers.Asr.Endpoint)}");
+            + $"endpoint={(string.IsNullOrWhiteSpace(configuration.Providers.Asr.Endpoint) ? "适配器内置默认" : configuration.Providers.Asr.Endpoint)}, "
+            + $"maxSentenceSilence={configuration.Providers.Asr.MaxSentenceSilence}ms, "
+            + $"maxUtteranceSeconds={configuration.Providers.Asr.MaxUtteranceSeconds}s");
         PrintProvider("providers.mt ", configuration.Providers.Mt.Type, configuration.Providers.Mt.ApiKeySource,
             $"contextSegments={configuration.Providers.Mt.ContextSegments}");
         PrintProvider("providers.tts", configuration.Providers.Tts.Type, configuration.Providers.Tts.ApiKeySource,

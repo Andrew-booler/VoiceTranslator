@@ -193,30 +193,64 @@ public sealed class SegmentScheduler : IAsyncDisposable
         Feed feed;
         lock (_sync)
         {
-            if (_feeds.ContainsKey(segment.Id))
-            {
-                throw new ArgumentException($"段 {segment.Id} 已提交。", nameof(segment));
-            }
-
-            if (_shutdown.IsCancellationRequested)
-            {
-                throw new InvalidOperationException("调度器已停止，不能再提交段（FR-501）。");
-            }
-
-            feed = new Feed(segment, CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token));
-            _feeds.Add(segment.Id, feed);
-            _segments.Add(segment);
-            _order.AddLast(feed);
-
-            if (_outstanding++ == 0)
-            {
-                _idle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            }
-
+            feed = RegisterLocked(segment);
             feed.Task = Task.Run(() => RunAsync(feed, pcm.ToArray()));
         }
 
         return segment;
+    }
+
+    /// <summary>
+    /// 提交一个「已识别」的送翻单元（提前送翻）：跳过识别阶段，直接把服务端终结文本作为唯一原文送翻译与合成。
+    /// 段状态仍按 Captured → Recognizing → Recognized 推进（打点取送翻信号时刻与入队时刻），
+    /// 识别阶段的熔断计数由识别协调器负责（它掌握识别任务），本方法只跑翻译与合成两段。
+    /// </summary>
+    /// <param name="segment">由识别协调器创建的段：PcmStart/PcmEnd 是其音频区间，PcmEnd 是 SL 起算点。</param>
+    /// <param name="sourceText">服务端终结文本；空或仅标点的文本由调用方按 FR-206 过滤，不进来。</param>
+    public Segment SubmitRecognized(Segment segment, string sourceText)
+    {
+        ArgumentNullException.ThrowIfNull(segment);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourceText);
+
+        Feed feed;
+        lock (_sync)
+        {
+            feed = RegisterLocked(segment);
+            var now = _clock();
+            segment.Advance(SegmentState.Recognizing, segment.CommitTriggeredAt ?? now);
+            segment.Advance(SegmentState.Recognized, now);
+            segment.SetSourceText(sourceText);
+
+            feed.Task = Task.Run(() => RunFromRecognizedAsync(feed));
+        }
+
+        return segment;
+    }
+
+    /// <summary>登记一个段的执行状态并占位「未到终态」，返回管理对象；调用方在锁外启动执行任务。</summary>
+    private Feed RegisterLocked(Segment segment)
+    {
+        if (_feeds.ContainsKey(segment.Id))
+        {
+            throw new ArgumentException($"段 {segment.Id} 已提交。", nameof(segment));
+        }
+
+        if (_shutdown.IsCancellationRequested)
+        {
+            throw new InvalidOperationException("调度器已停止，不能再提交段（FR-501）。");
+        }
+
+        var feed = new Feed(segment, CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token));
+        _feeds.Add(segment.Id, feed);
+        _segments.Add(segment);
+        _order.AddLast(feed);
+
+        if (_outstanding++ == 0)
+        {
+            _idle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        return feed;
     }
 
     /// <summary>
@@ -361,30 +395,7 @@ public sealed class SegmentScheduler : IAsyncDisposable
             }
 
             segment.SetSourceText(sourceText);
-
-            if (IsEcho(sourceText, segment))
-            {
-                return;
-            }
-
-            var translatedText = await TranslateAsync(segment, sourceText, token);
-            RecordStageOutcome(PipelineStage.Translation, segment);
-            if (segment.State == SegmentState.Dropped)
-            {
-                return;
-            }
-
-            segment.Advance(SegmentState.Translated, _clock());
-            segment.SetTranslatedText(translatedText);
-
-            if (!_speakTranslation)
-            {
-                // 不播报模式（FR-407）：不调用 TTS、不进播放队列，译文产出即完成；SL 无播放打点。
-                segment.Advance(SegmentState.Completed, _clock());
-                return;
-            }
-
-            await SynthesizeAsync(feed, translatedText, token);
+            await ContinueAsync(feed, sourceText, token);
         }
         catch (OperationCanceledException)
         {
@@ -395,6 +406,55 @@ public sealed class SegmentScheduler : IAsyncDisposable
         {
             FinishFeeding(feed);
         }
+    }
+
+    /// <summary>提前送翻路径：段在提交时已是 Recognized（原文由识别协调器写入），直接跑翻译与合成。</summary>
+    private async Task RunFromRecognizedAsync(Feed feed)
+    {
+        var segment = feed.Segment;
+        var token = feed.Cancellation.Token;
+
+        try
+        {
+            await ContinueAsync(feed, segment.SourceText ?? string.Empty, token);
+        }
+        catch (OperationCanceledException)
+        {
+            DropIfRunning(segment, SegmentDropReason.SessionStopped, "会话已取消（FR-501）。");
+        }
+        finally
+        {
+            FinishFeeding(feed);
+        }
+    }
+
+    /// <summary>识别之后的两段（翻译 → 合成），两条提交路径共用。</summary>
+    private async Task ContinueAsync(Feed feed, string sourceText, CancellationToken token)
+    {
+        var segment = feed.Segment;
+        if (IsEcho(sourceText, segment))
+        {
+            return;
+        }
+
+        var translatedText = await TranslateAsync(segment, sourceText, token);
+        RecordStageOutcome(PipelineStage.Translation, segment);
+        if (segment.State == SegmentState.Dropped)
+        {
+            return;
+        }
+
+        segment.Advance(SegmentState.Translated, _clock());
+        segment.SetTranslatedText(translatedText);
+
+        if (!_speakTranslation)
+        {
+            // 不播报模式（FR-407）：不调用 TTS、不进播放队列，译文产出即完成；SL 无播放打点。
+            segment.Advance(SegmentState.Completed, _clock());
+            return;
+        }
+
+        await SynthesizeAsync(feed, translatedText, token);
     }
 
     /// <summary>

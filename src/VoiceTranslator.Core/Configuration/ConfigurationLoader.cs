@@ -110,6 +110,8 @@ public static class ConfigurationLoader
         builder.AsrType = ReadString(root, "providers", "asr", "type") ?? builder.AsrType;
         builder.AsrAppId = ReadString(root, "providers", "asr", "appId") ?? builder.AsrAppId;
         builder.AsrEndpoint = ReadString(root, "providers", "asr", "endpoint") ?? builder.AsrEndpoint;
+        builder.AsrMaxSentenceSilence = ReadInt32(root, "providers", "asr", "maxSentenceSilence") ?? builder.AsrMaxSentenceSilence;
+        builder.AsrMaxUtteranceSeconds = ReadInt32(root, "providers", "asr", "maxUtteranceSeconds") ?? builder.AsrMaxUtteranceSeconds;
         builder.MtType = ReadString(root, "providers", "mt", "type") ?? builder.MtType;
         builder.MtContextSegments = ReadInt32(root, "providers", "mt", "contextSegments") ?? builder.MtContextSegments;
         builder.TtsType = ReadString(root, "providers", "tts", "type") ?? builder.TtsType;
@@ -241,6 +243,8 @@ public static class ConfigurationLoader
         public string AsrType = AsrConfiguration.DefaultType;
         public string AsrAppId = string.Empty;
         public string AsrEndpoint = AsrConfiguration.DefaultEndpoint;
+        public int AsrMaxSentenceSilence = AsrConfiguration.DefaultMaxSentenceSilence;
+        public int AsrMaxUtteranceSeconds = AsrConfiguration.DefaultMaxUtteranceSeconds;
         public string AsrApiKey = string.Empty;
         public ApiKeySource AsrApiKeySource = ApiKeySource.NotConfigured;
 
@@ -307,6 +311,11 @@ public static class ConfigurationLoader
 
             var ttsConcurrency = InRange(
                 warnings, "providers.tts.concurrency", TtsConcurrency, 1, 2, TtsConfiguration.DefaultConcurrency);
+
+            var maxSentenceSilence = InRange(
+                warnings, "providers.asr.maxSentenceSilence", AsrMaxSentenceSilence, 200, 6000, AsrConfiguration.DefaultMaxSentenceSilence);
+            var maxUtteranceSeconds = InRange(
+                warnings, "providers.asr.maxUtteranceSeconds", AsrMaxUtteranceSeconds, 3, 30, AsrConfiguration.DefaultMaxUtteranceSeconds);
 
             if (string.Equals(AsrType, "tencent", StringComparison.OrdinalIgnoreCase)
                 && string.IsNullOrWhiteSpace(AsrAppId))
@@ -399,6 +408,8 @@ public static class ConfigurationLoader
                         Type = AsrType,
                         AppId = AsrAppId,
                         Endpoint = AsrEndpoint,
+                        MaxSentenceSilence = maxSentenceSilence,
+                        MaxUtteranceSeconds = maxUtteranceSeconds,
                         ApiKey = AsrApiKey,
                         ApiKeySource = AsrApiKeySource,
                     },
