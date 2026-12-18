@@ -220,8 +220,8 @@ public partial class MainWindowViewModel : ObservableObject
         DuckingOptions = new[]
         {
             new ChoiceOption("off", "不处理（原声与译文叠加）"),
-            new ChoiceOption("duck", "压低原声（端点 -12dB）"),
-            new ChoiceOption("mute", "静音原声（端点静音）"),
+            new ChoiceOption("duck", "压低原声（-12dB，不影响译文）"),
+            new ChoiceOption("mute", "静音原声（不影响译文）"),
         };
 
         ChannelBiasOptions = new[]

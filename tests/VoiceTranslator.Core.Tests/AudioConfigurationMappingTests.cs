@@ -59,9 +59,9 @@ public sealed class AudioConfigurationMappingTests
     [Fact]
     public void Echo_Configuration_Creates_Chain_Only_When_Enabled()
     {
-        Assert.Null(new AudioEchoConfiguration { Enabled = false }.CreateEchoSuppressor());
+        Assert.Null(new AudioEchoConfiguration { Enabled = false }.CreateEchoSuppressor("system"));
 
-        var chain = new AudioEchoConfiguration { Enabled = true }.CreateEchoSuppressor();
+        var chain = new AudioEchoConfiguration { Enabled = true }.CreateEchoSuppressor("system");
         Assert.NotNull(chain);
 
         // 链内策略顺序：播放时间窗优先，未命中再问文本相似度（D-17）。
@@ -72,12 +72,60 @@ public sealed class AudioConfigurationMappingTests
     [Fact]
     public void Echo_Configuration_Threshold_Reaches_Chain()
     {
-        var chain = new AudioEchoConfiguration { TextSimilarityThreshold = 1.0 }.CreateEchoSuppressor();
+        var chain = new AudioEchoConfiguration { TextSimilarityThreshold = 1.0 }.CreateEchoSuppressor("system");
 
         chain!.RegisterPlayback(new PlaybackRecord("今天天气很好", "the weather is nice", TimeSpan.Zero, TimeSpan.FromSeconds(1)));
 
         // 阈值 1.0 要求完全一致：接近但不相同的文本不再命中。
         Assert.False(chain.Evaluate("今天天气真好", TimeSpan.FromSeconds(2)).IsEcho);
         Assert.True(chain.Evaluate("今天天气很好今天", TimeSpan.FromSeconds(2)).IsEcho);
+    }
+
+    /// <summary>
+    /// 指定应用音源是进程环回，采不到本应用输出（P-03 实测：指定应用 + 播报开时环回采集到本应用音频峰值为 0），
+    /// 因此即使 audio.echo.enabled=true 也不建抑制链——否则只会把与译文同时被采到的真实原声误抑。
+    /// </summary>
+    [Theory]
+    [InlineData("app")]
+    [InlineData("APP")]
+    [InlineData(" app ")]
+    public void Echo_Suppressor_Is_Not_Created_For_Application_Capture(string inputSource)
+    {
+        Assert.False(AudioConfigurationMapping.CanCaptureOwnPlayback(inputSource));
+        Assert.Null(new AudioEchoConfiguration { Enabled = true }.CreateEchoSuppressor(inputSource));
+    }
+
+    [Theory]
+    [InlineData("system")]
+    [InlineData("microphone")]
+    [InlineData(null)]
+    public void Echo_Suppressor_Is_Created_For_Sources_That_Can_Capture_Own_Playback(string? inputSource)
+    {
+        Assert.True(AudioConfigurationMapping.CanCaptureOwnPlayback(inputSource));
+        Assert.NotNull(new AudioEchoConfiguration { Enabled = true }.CreateEchoSuppressor(inputSource));
+    }
+
+    [Theory]
+    [InlineData("system", true, "off", AudioDuckTarget.None)]
+    [InlineData("system", true, null, AudioDuckTarget.None)]
+    [InlineData("system", true, "duck", AudioDuckTarget.OtherApplications)]
+    [InlineData("system", true, "mute", AudioDuckTarget.OtherApplications)]
+    [InlineData("system", false, "mute", AudioDuckTarget.None)]
+    [InlineData("app", true, "mute", AudioDuckTarget.TargetApplication)]
+    [InlineData("app", true, "duck", AudioDuckTarget.TargetApplication)]
+    [InlineData("APP", true, "mute", AudioDuckTarget.TargetApplication)]
+    [InlineData("app", false, "mute", AudioDuckTarget.None)]
+    [InlineData("microphone", true, "mute", AudioDuckTarget.None)]
+    public void Ducking_Resolves_To_Audio_Scope(string inputSource, bool speak, string? ducking, AudioDuckTarget expected)
+    {
+        // 端点级压低/静音已废弃（会把本应用译文一起静音，且对指定应用音源无效，P-03）：
+        // 作用对象只能是「其它应用会话 / 目标应用会话 / 不处理」。
+        Assert.Equal(expected, AudioOutputConfiguration.ResolveDuckTarget(inputSource, speak, ducking));
+    }
+
+    [Fact]
+    public void Ducking_Defaults_Off()
+    {
+        Assert.Equal("off", new AudioOutputConfiguration().Ducking);
     }
 }

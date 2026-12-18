@@ -44,13 +44,24 @@ public static class AudioConfigurationMapping
     }
 
     /// <summary>
+    /// 该音源的采集音频里是否可能包含本应用自己播出的译文（即是否存在自播回声）。
+    /// 系统混音与麦克风会；指定应用音源是进程级环回，只采目标进程树的输出，本应用播报不可能进入
+    /// （2026-12-18 实测：指定应用 + 播报开，环回采集到本应用音频的峰值为 0）。
+    /// </summary>
+    public static bool CanCaptureOwnPlayback(string? inputSource)
+        => !string.Equals(inputSource?.Trim(), "app", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
     /// 回声抑制链（FR-107）：关闭时返回 null，调度器即不做判定。
     /// 策略顺序固定为「播放时间窗」优先、「文本相似度」兜底（D-17）。
+    /// **指定应用音源返回 null**：进程环回采不到本应用输出，两条策略只会把「与译文播报同时被采集到的
+    /// 真实原声」误判为回声丢弃（真实取证见 docs/问题复盘与预防.md P-03），因此该音源下不启用。
     /// </summary>
-    public static IEchoSuppressor? CreateEchoSuppressor(this AudioEchoConfiguration echo)
+    /// <param name="inputSource">采集音源（<c>audio.input.source</c>：system / microphone / app）。</param>
+    public static IEchoSuppressor? CreateEchoSuppressor(this AudioEchoConfiguration echo, string? inputSource)
     {
         ArgumentNullException.ThrowIfNull(echo);
-        if (!echo.Enabled)
+        if (!echo.Enabled || !CanCaptureOwnPlayback(inputSource))
         {
             return null;
         }

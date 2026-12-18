@@ -73,7 +73,7 @@ internal static class EvalCheck
         }
 
         var echoConfiguration = configuration.Audio.Echo;
-        var echo = noEcho ? null : echoConfiguration.CreateEchoSuppressor();
+        var echo = noEcho ? null : echoConfiguration.CreateEchoSuppressor("system");
         var echoGap = TimeSpan.FromMilliseconds(echoConfiguration.WindowTailGuardMs + EchoGapSafetyMs);
 
         Console.WriteLine($"[eval] 清单：{manifestPath}（共 {all.Count} 条，本次 {items.Count} 条："

@@ -34,7 +34,8 @@ internal static class EchoCheck
         Console.WriteLine($"[echo] 参数（audio.echo.*）：leadGuard={echo.WindowLeadGuardMs}ms, tailGuard={echo.WindowTailGuardMs}ms, "
                           + $"textSimilarityThreshold={echo.TextSimilarityThreshold}, textLookback={echo.TextLookbackMs}ms");
 
-        var chain = echo.CreateEchoSuppressor();
+        // 回声抑制只对「采集音频里可能含本应用播报」的音源启用；本项验证链本身，按系统混音口径传入。
+        var chain = echo.CreateEchoSuppressor("system");
         if (chain is null)
         {
             Console.WriteLine("[echo] audio.echo.enabled=false：回声抑制已按配置关闭，本项跳过（段不会被抑制）。");

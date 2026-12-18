@@ -192,6 +192,19 @@ public sealed record AudioVadConfiguration
     public int SilenceGateHoldMs { get; init; } = DefaultSilenceGateHoldMs;
 }
 
+/// <summary>播报时压低/静音原声的作用对象（Q-06，2026-12-18 修订：端点 → 音频会话）。</summary>
+public enum AudioDuckTarget
+{
+    /// <summary>不处理：原声与译文叠加（ducking=off、未播报或麦克风音源）。</summary>
+    None,
+
+    /// <summary>系统混音音源：压低/静音除本应用外的其它应用音频会话（原声就在这些会话里）。</summary>
+    OtherApplications,
+
+    /// <summary>指定应用音源：压低/静音目标应用（含同名子进程）的音频会话。</summary>
+    TargetApplication,
+}
+
 /// <summary>译文输出音频配置，键名前缀 audio.output（docs/音频链路设计.md §5、§8）。</summary>
 public sealed record AudioOutputConfiguration
 {
@@ -229,11 +242,37 @@ public sealed record AudioOutputConfiguration
     public const string DefaultDucking = "off";
 
     /// <summary>
-    /// Q-06：播报译文时如何处理原声——off（不处理，原声与译文叠加，默认）/ duck（端点音量压到 25%）/
-    /// mute（端点静音）。注意系统混音音源采集的是端点混音，压低会同步压低环回采集到的原声
-    /// （M3-4 实测：端点静音时环回仍有回调但采集到静音），可能漏识别；下次会话生效。
+    /// Q-06：播报译文时如何处理原声——off（不处理，原声与译文叠加，默认）/ duck（音量压到 25%）/
+    /// mute（静音）。作用对象由 <see cref="ResolveDuckTarget"/> 决定：系统混音音源压/静音**其它应用**的
+    /// 音频会话，指定应用音源压/静音**目标应用**的音频会话；本应用播出的译文不参与（否则会把自己也静音）。
+    /// 代价：静音期间该音源的音频不再进入采集（原设计取舍，可能漏识别）。下次会话生效。
     /// </summary>
     public string Ducking { get; init; } = DefaultDucking;
+
+    /// <summary>
+    /// 解析「播报时原声处理」的作用对象（2026-12-18 修订）：端点级压低/静音会把本应用译文一起静音，
+    /// 且对指定应用音源完全无效（端点不是它）。因此改为按**音频会话**作用：
+    /// 系统混音压/静音除本应用外的其它会话，指定应用压/静音目标应用的会话，麦克风不处理（原声是空气声）。
+    /// </summary>
+    public static AudioDuckTarget ResolveDuckTarget(string? inputSource, bool speak, string? ducking)
+    {
+        if (!speak
+            || string.IsNullOrWhiteSpace(ducking)
+            || string.Equals(ducking.Trim(), "off", StringComparison.OrdinalIgnoreCase))
+        {
+            return AudioDuckTarget.None;
+        }
+
+        var source = inputSource?.Trim();
+        if (string.Equals(source, "app", StringComparison.OrdinalIgnoreCase))
+        {
+            return AudioDuckTarget.TargetApplication;
+        }
+
+        return string.Equals(source, "microphone", StringComparison.OrdinalIgnoreCase)
+            ? AudioDuckTarget.None
+            : AudioDuckTarget.OtherApplications;
+    }
 
     public const string DefaultChannelBias = "off";
 

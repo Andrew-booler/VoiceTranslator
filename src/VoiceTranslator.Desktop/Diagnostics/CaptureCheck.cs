@@ -17,6 +17,7 @@ internal static class CaptureCheck
     {
         var microphone = args.Skip(1).Any(a => a.Equals("--mic", StringComparison.OrdinalIgnoreCase));
         var appTarget = ParseAppArg(args);
+        var toneRequested = args.Skip(1).Any(a => a.Equals("--tone", StringComparison.OrdinalIgnoreCase));
         var seconds = ParseSeconds(args);
         var source = appTarget is not null
             ? AudioInputSource.Application
@@ -35,12 +36,17 @@ internal static class CaptureCheck
             capture.Start();
             var stopwatch = Stopwatch.StartNew();
 
-            if (source == AudioInputSource.SystemMix
-                || (source == AudioInputSource.Application && IsSelfTarget(appTarget)))
+            var selfTone = source == AudioInputSource.SystemMix
+                           || (source == AudioInputSource.Application && (IsSelfTarget(appTarget) || toneRequested));
+            if (selfTone)
             {
                 player = new WasapiPcmPlayer();
                 player.Enqueue(CreateTone(TimeSpan.FromSeconds(2)));
-                Console.WriteLine($"[capture] 已向默认输出设备播放 2s / 440Hz 正弦音，输出设备：{player.DeviceName}");
+                Console.WriteLine($"[capture] 已向默认输出设备播放 2s / 440Hz 正弦音（本应用进程输出），输出设备：{player.DeviceName}");
+                if (source == AudioInputSource.Application && !IsSelfTarget(appTarget))
+                {
+                    Console.WriteLine("[capture] 隔离取证：本应用播放的音频不应进入目标进程的环回采集。");
+                }
             }
             else if (source == AudioInputSource.Application)
             {
@@ -98,6 +104,20 @@ internal static class CaptureCheck
             {
                 Console.WriteLine("[capture] 结果：FAIL - 未收到任何采集数据。可能原因：系统未播放声音、设备被独占、");
                 Console.WriteLine("           远程会话无音频设备，或系统静音时环回停止回调（R-03，未验证）。");
+                return 1;
+            }
+
+            if (source == AudioInputSource.Application && !IsSelfTarget(appTarget) && selfTone)
+            {
+                // 指定应用 + 本应用播放：应采到「目标进程没有声音」的静音帧，本应用的输出不应出现。
+                if (peak < SilencePeakThreshold)
+                {
+                    Console.WriteLine("[capture] 结果：PASS - 指定应用模式下未采集到本应用播放的音频（进程环回按进程过滤）。");
+                    return 0;
+                }
+
+                Console.WriteLine($"[capture] 结果：FAIL - 指定应用模式下采集到本应用播放的音频（峰值 {peak:F4}），"
+                                  + "进程环回未能隔离本应用输出。");
                 return 1;
             }
 

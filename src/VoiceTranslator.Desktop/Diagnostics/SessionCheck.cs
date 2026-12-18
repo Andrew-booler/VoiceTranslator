@@ -30,9 +30,9 @@ internal static class SessionCheck
 
     public static async Task<int> RunAsync(AppConfiguration configuration, string[] args)
     {
-        var (seconds, real, mute, silent, system) = ParseArguments(args);
+        var (seconds, real, mute, silent, system, app, ducking) = ParseArguments(args);
         var sessionConfiguration = configuration;
-        if (system)
+        if (system && app is null)
         {
             // 诊断用：强制系统混音，便于在没有麦克风输入的环境里用种子音自证整条链路（不改生产行为）。
             sessionConfiguration = sessionConfiguration with
@@ -40,6 +40,29 @@ internal static class SessionCheck
                 Audio = sessionConfiguration.Audio with
                 {
                     Input = sessionConfiguration.Audio.Input with { Source = AudioInputConfiguration.DefaultSource },
+                },
+            };
+        }
+
+        if (app is not null)
+        {
+            // 诊断用：强制指定应用音源（FR-106），目标进程需自己出声（可用 --play-beeps 充当）。
+            sessionConfiguration = sessionConfiguration with
+            {
+                Audio = sessionConfiguration.Audio with
+                {
+                    Input = sessionConfiguration.Audio.Input with { Source = "app", App = app },
+                },
+            };
+        }
+
+        if (ducking is not null)
+        {
+            sessionConfiguration = sessionConfiguration with
+            {
+                Audio = sessionConfiguration.Audio with
+                {
+                    Output = sessionConfiguration.Audio.Output with { Ducking = ducking },
                 },
             };
         }
@@ -82,17 +105,19 @@ internal static class SessionCheck
 
         configuration = sessionConfiguration;
         var audio = configuration.Audio;
-        var echoEnabled = audio.Echo.Enabled;
+        var echoEnabled = audio.Echo.Enabled && AudioConfigurationMapping.CanCaptureOwnPlayback(audio.Input.Source);
 
         Console.WriteLine($"[session] 连续会话取证：采集 → VAD → 段通道 → ASR → 翻译 → TTS → 播放 → 输出设备（{seconds}s）");
         Console.WriteLine($"[session] 模式：{(real ? "真实供应商（会联网并计费）" : "全部替身（无声、无网络）")}；"
-                          + $"音源={audio.Input.Source}，采集缓冲 {audio.Capture.BufferSeconds}s，VAD endSilence={audio.Vad.EndSilenceMs}ms/"
+                          + $"音源={audio.Input.Source}{(app is null ? string.Empty : $"（{app}）")}，采集缓冲 {audio.Capture.BufferSeconds}s，VAD endSilence={audio.Vad.EndSilenceMs}ms/"
                           + $"first={audio.Vad.FirstSegmentEndSilenceMs}ms/max={audio.Vad.MaxSegmentMs}ms/preRoll={audio.Vad.PreRollMs}ms");
         Console.WriteLine($"[session] 输出：volume={audio.Output.Volume}，mute={audio.Output.Mute}，speak={audio.Output.Speak}"
                           + $"{(mute ? "（--mute：诊断强制静音，播放队列照常消费）" : string.Empty)}"
                           + $"{(silent ? "（--silent：不播报模式，跳过 TTS 与播放）" : string.Empty)}"
                           + $"，待播上限 {audio.Output.BacklogMaxAudioMs}ms/段 "
-                          + $"（{audio.Output.BacklogMaxSegments} 段）；回声抑制={echoEnabled}；"
+                          + $"（{audio.Output.BacklogMaxSegments} 段）；原声处理={audio.Output.Ducking}"
+                          + $"（作用对象={AudioOutputConfiguration.ResolveDuckTarget(audio.Input.Source, audio.Output.Speak, audio.Output.Ducking)}）；"
+                          + $"回声抑制={(audio.Echo.Enabled && AudioConfigurationMapping.CanCaptureOwnPlayback(audio.Input.Source) ? "启用" : "停用")}；"
                           + $"providers.tts.concurrency={configuration.Providers.Tts.Concurrency}");
 
         ISpeechRecognizer recognizer;
@@ -162,11 +187,16 @@ internal static class SessionCheck
             Console.WriteLine($"[session] 输出设备：{session.OutputDevice}（{session.OutputFormat}；"
                               + "audio.output.device 的显式选择尚未实现，当前跟随系统默认设备）");
 
-            if (!real)
+            if (!real && app is null)
             {
                 // 种子音只在会话外播一次：被环回采集后切出第一段，闭环由此启动（不构成识别准确率证据）。
                 await PlaySeedAsync();
                 Console.WriteLine($"[session] 已播 {SeedFrames * 20}ms / 440Hz 种子音，等待 VAD 切段与闭环回声");
+            }
+            else if (!real)
+            {
+                Console.WriteLine($"[session] 指定应用音源：种子音由本进程播放，目标进程 {app} 不会采到它；"
+                                  + "请让目标进程自己出声（例如另开一个 --play-beeps 进程并把它作为 --app 目标）。");
             }
 
             memoryRunaway = !await MonitorAsync(session, seconds, samples);
@@ -404,16 +434,19 @@ internal static class SessionCheck
         return false;
     }
 
-    private static (int Seconds, bool Real, bool Mute, bool Silent, bool System) ParseArguments(string[] args)
+    private static (int Seconds, bool Real, bool Mute, bool Silent, bool System, string? App, string? Ducking) ParseArguments(string[] args)
     {
         var seconds = 10;
         var real = false;
         var mute = false;
         var silent = false;
         var system = false;
+        string? app = null;
+        string? ducking = null;
 
-        foreach (var argument in args.Skip(1))
+        for (var index = 1; index < args.Length; index++)
         {
+            var argument = args[index];
             if (argument.Equals("--real", StringComparison.OrdinalIgnoreCase))
             {
                 real = true;
@@ -433,14 +466,24 @@ internal static class SessionCheck
                 // 诊断用：强制系统混音音源（覆盖 audio.input.source），用于日志链路取证。
                 system = true;
             }
-            else if (int.TryParse(argument, out var value))
+            else if (argument.Equals("--app", StringComparison.OrdinalIgnoreCase) && index + 1 < args.Length)
+            {
+                // 诊断用：强制指定应用音源（FR-106），目标进程由 --play-beeps 等入口充当。
+                app = args[++index];
+            }
+            else if (argument.Equals("--ducking", StringComparison.OrdinalIgnoreCase) && index + 1 < args.Length)
+            {
+                // 诊断用：覆盖 audio.output.ducking（off / duck / mute），取证原声处理的作用对象。
+                ducking = args[++index];
+            }
+            else if (!argument.StartsWith("--", StringComparison.Ordinal) && int.TryParse(argument, out var value))
             {
                 // 上限放到 30 分钟：真实语音长会话（边播边说的回声叠加、积压与内存趋势）需要跑完整段音频。
                 seconds = Math.Clamp(value, 5, 1800);
             }
         }
 
-        return (seconds, real, mute, silent, system);
+        return (seconds, real, mute, silent, system, app, ducking);
     }
 
     private static Uri ResolveEndpoint(string endpoint, Uri fallback) =>

@@ -20,6 +20,8 @@ internal static class DiagnosticsCommand
             "--verify-loopback" => LoopbackCheck.Run(ParseSeconds(args)),
             "--verify-mute" => MuteProbe.RunAsync(ParseSeconds(args)).GetAwaiter().GetResult(),
             "--verify-capture" => CaptureCheck.Run(args),
+            "--verify-duck" => DuckCheck.Run(args),
+            "--play-beeps" => PlayBeepsCheck.Run(args),
             "--verify-pan" => PanCheck.Run(args),
             "--eval-mt" => MtQualityCheck.RunAsync(configuration.Configuration, args).GetAwaiter().GetResult(),
             "--verify-vad" => VadCheck.Run(args, configuration.Configuration.Audio.Vad.ToVadOptions()),
@@ -64,7 +66,9 @@ internal static class DiagnosticsCommand
         Console.WriteLine("  VoiceTranslator.Desktop --verify-early-commit-session [wav] [--stop-at ms] [--silence ms] [--max-utterance s] [--settle s]  提前送翻真实会话：语料播放+环回采集，验同连接连续任务、10s 截断与停止尾段（真实调用）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-loopback [秒数]   验证 WASAPI 环回采集（默认 5 秒）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-mute [秒数]      临时静音默认输出端点并采集，确认静音时是否仍能产生字幕（默认 5 秒）");
-        Console.WriteLine("  VoiceTranslator.Desktop --verify-capture [秒数] [--mic] [--app 进程名|pid|self] 验证采集→下混/重采样→环形缓冲（默认系统混音 5 秒）");
+        Console.WriteLine("  VoiceTranslator.Desktop --verify-capture [秒数] [--mic] [--app 进程名|pid|self] [--tone] 验证采集→下混/重采样→环形缓冲（默认系统混音 5 秒；--tone 在指定应用模式下播本应用提示音，验证进程隔离）");
+        Console.WriteLine("  VoiceTranslator.Desktop --verify-duck [duck|mute] [--app 进程名|pid]  验证播报时原声处理：按音频会话压低/静音、排除本应用、退出后写回（会短暂改变目标应用音量）");
+        Console.WriteLine("  VoiceTranslator.Desktop --play-beeps [秒数]      在另一个进程里循环播放提示音，充当「指定应用」取证的目标应用（会出声）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-pan [left|right] 验证播报声道偏置：播 1.5s 正弦音并用环回采集比较左右声道能量");
         Console.WriteLine("  VoiceTranslator.Desktop --eval-mt [对数] [--corpus 目录] [--long]  FLEURS 中英参照互译评测（chrF/编辑相似度 + TSV 明细）；--long 检查长句截断");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-vad [wav]       验证 VAD 切句与静音门限（默认合成信号）");
@@ -72,7 +76,7 @@ internal static class DiagnosticsCommand
         Console.WriteLine("  VoiceTranslator.Desktop --verify-echo           验证回声抑制接入管线与按方案计数（全替身，无声无网络）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-circuit        验证阶段熔断：连续失败暂停、暂停期丢弃与恢复（全替身，无声无网络）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-playback       验证播放队列 → WASAPI 默认输出设备（0.5 秒正弦，会出声）");
-        Console.WriteLine("  VoiceTranslator.Desktop --verify-session [秒数] [--real] [--mute] [--silent] [--system]  连续会话：采集→VAD→段通道→三段管线→播放（默认替身，会出声；--real 用真实密钥；--mute 诊断静音；--silent 不播报，跳过 TTS 与播放；--system 强制系统混音音源）");
+        Console.WriteLine("  VoiceTranslator.Desktop --verify-session [秒数] [--real] [--mute] [--silent] [--system] [--app 进程名|pid] [--ducking off|duck|mute]  连续会话：采集→VAD→段通道→三段管线→播放（默认替身，会出声；--real 用真实密钥；--mute 诊断静音；--silent 不播报，跳过 TTS 与播放；--system 强制系统混音音源；--app 强制指定应用音源）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-eval [清单] [--limit N] [--per-lang N] [--no-echo]  冻结清单实机评测：CER/WER、SL/TTFTA、丢弃与回声误抑（真实调用、会计费、不出声）");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-providers        验证 ASR / 翻译 / TTS 端点可达性");
         Console.WriteLine("  VoiceTranslator.Desktop --verify-all [秒数]       依次执行以上三项");

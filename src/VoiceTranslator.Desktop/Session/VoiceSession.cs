@@ -171,7 +171,8 @@ internal sealed class VoiceSession : IAsyncDisposable
     private volatile bool _captureRestartRequested;
     private string? _lastDefaultRenderDeviceId;
     private DateTimeOffset _lastDeviceWatchErrorAt = DateTimeOffset.MinValue;
-    private SystemAudioDucker? _ducker;    private CaptureSegmentFeed? _feed;
+    private OriginalAudioDucker? _ducker;
+    private CaptureSegmentFeed? _feed;
     private WasapiPcmPlayer? _player;
     private PlaybackQueue? _queue;
     private SegmentScheduler? _scheduler;
@@ -296,7 +297,12 @@ internal sealed class VoiceSession : IAsyncDisposable
         ISpeechCapture? capture = null;
         try
         {
-            capture = CreateCapture(audio);
+            // 指定应用音源：目标进程只需解析一次，采集与「原声处理」的作用对象都用它。
+            (int ProcessId, string Name)? appTarget = source == AudioInputSource.Application
+                ? ProcessLoopbackCapture.ResolveTarget(audio.Input.App)
+                : null;
+
+            capture = CreateCapture(audio, appTarget);
             _capture = capture;
 
             // 输出设备目前只支持系统默认设备（audio.output.device 的显式选择尚未实现，见音频链路 §8）。
@@ -307,13 +313,24 @@ internal sealed class VoiceSession : IAsyncDisposable
                 ChannelBiasRules.Parse(audio.Output.ChannelBias));
             _player = player;
 
-            // Q-06：播报时压低/静音原声只对系统混音音源有意义；默认 off 不构造。
-            if (source == AudioInputSource.SystemMix
-                && audio.Output.Speak
-                && !string.Equals(audio.Output.Ducking, "off", StringComparison.OrdinalIgnoreCase))
+            // Q-06：播报时压低/静音原声。作用对象按音源决定（2026-12-18 修订：不再动输出端点，
+            // 否则会把本应用译文一起静音，且对指定应用音源完全无效）。
+            var duckTarget = AudioOutputConfiguration.ResolveDuckTarget(
+                audio.Input.Source,
+                audio.Output.Speak,
+                audio.Output.Ducking);
+            if (duckTarget != AudioDuckTarget.None)
             {
-                _ducker = new SystemAudioDucker(audio.Output.Ducking);
+                _ducker = new OriginalAudioDucker(
+                    audio.Output.Ducking,
+                    duckTarget,
+                    appTarget?.ProcessId,
+                    appTarget?.Name);
             }
+
+            // 回声抑制只在「采集音频里可能含本应用播报」时启用；指定应用音源是进程环回，
+            // 采不到本应用输出，启用只会把与译文同时被采到的真实原声误判为回声（P-03）。
+            var echoSuppressor = audio.Echo.CreateEchoSuppressor(audio.Input.Source);
 
             var queue = audio.Output.CreatePlaybackQueue();
             _queue = queue;
@@ -324,9 +341,19 @@ internal sealed class VoiceSession : IAsyncDisposable
                 queue,
                 timeouts: null,
                 clock: () => _clock.Elapsed,
-                echoSuppressor: audio.Echo.CreateEchoSuppressor(),
+                echoSuppressor: echoSuppressor,
                 speakTranslation: audio.Output.Speak);
             _scheduler = scheduler;
+
+            RuntimeLog.Info(
+                LogArea.Playback,
+                $"[{_sessionId}] 原声处理：{audio.Output.Ducking}，作用对象="
+                + (_ducker is null ? "不处理" : _ducker.ScopeDescription)
+                + $"；回声抑制={(echoSuppressor is null
+                    ? (audio.Echo.Enabled
+                        ? "停用（指定应用音源为进程环回，采不到本应用输出，FR-107 不适用）"
+                        : "停用（audio.echo.enabled=false）")
+                    : "启用")}。");
 
             _stop = new CancellationTokenSource();
             _intake = new CancellationTokenSource();
@@ -697,21 +724,28 @@ internal sealed class VoiceSession : IAsyncDisposable
     }
 
     /// <summary>指定应用音源（FR-106）：按 audio.input.app 解析目标进程，打开进程树环回。</summary>
-    private static ProcessLoopbackCapture CreateApplicationCapture(AudioConfiguration audio)
+    private static ProcessLoopbackCapture CreateApplicationCapture(
+        AudioConfiguration audio,
+        (int ProcessId, string Name)? target)
     {
-        var (processId, name) = ProcessLoopbackCapture.ResolveTarget(audio.Input.App);
+        var (processId, name) = target ?? ProcessLoopbackCapture.ResolveTarget(audio.Input.App);
         return new ProcessLoopbackCapture(processId, name, TimeSpan.FromSeconds(audio.Capture.BufferSeconds));
     }
 
-    /// <summary>按当前配置创建采集源：启动与设备失效后的自动重建共用（R-04）。</summary>
-    private static ISpeechCapture CreateCapture(AudioConfiguration audio)
+    /// <summary>
+    /// 按当前配置创建采集源：启动与设备失效后的自动重建共用（R-04）。
+    /// <paramref name="target"/> 是启动阶段已解析的指定应用目标；重建时不传，按配置重新解析。
+    /// </summary>
+    private static ISpeechCapture CreateCapture(
+        AudioConfiguration audio,
+        (int ProcessId, string Name)? target = null)
     {
         var device = string.IsNullOrWhiteSpace(audio.Input.Device) ? null : audio.Input.Device;
         var duration = TimeSpan.FromSeconds(audio.Capture.BufferSeconds);
 
         return audio.Input.Source.ToLowerInvariant() switch
         {
-            "app" => CreateApplicationCapture(audio),
+            "app" => CreateApplicationCapture(audio, target),
             "microphone" => new WasapiSpeechCapture(AudioInputSource.Microphone, device, duration),
             _ => new WasapiSpeechCapture(AudioInputSource.SystemMix, device, duration),
         };
