@@ -133,6 +133,29 @@ public sealed class UserSettingsStoreTests : IDisposable
     }
 
     [Fact]
+    public void Save_Writes_Diagnostics_Debug_And_Keeps_Api_Keys()
+    {
+        File.WriteAllText(_userPath, """
+            {
+              "providers": { "asr": { "apiKey": "user-asr-key" } },
+              "custom": { "keep": "me" }
+            }
+            """);
+
+        UserSettingsStore.Save(_userPath, AppConfiguration.Default with
+        {
+            Diagnostics = new DiagnosticsConfiguration { Debug = true },
+        });
+
+        var content = File.ReadAllText(_userPath);
+        Assert.Contains("\"debug\": true", content, StringComparison.Ordinal);
+        Assert.Contains("user-asr-key", content, StringComparison.Ordinal);
+        Assert.Contains("\"keep\": \"me\"", content, StringComparison.Ordinal);
+
+        Assert.True(Load().Configuration.Diagnostics.Debug);
+    }
+
+    [Fact]
     public void Corrupt_User_File_Is_Not_Overwritten()
     {
         const string corrupt = "{ \"providers\": { \"asr\": ";

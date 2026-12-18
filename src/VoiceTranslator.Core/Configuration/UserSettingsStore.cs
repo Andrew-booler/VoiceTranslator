@@ -50,6 +50,7 @@ public static class UserSettingsStore
         Target(root, "ui")["subtitles"] = configuration.Ui.Subtitles.ToConfigurationValue();
         Target(root, "ui")["sourceLanguage"] = configuration.Ui.SourceLanguage.ToConfigurationValue();
         Target(root, "ui")["sessionLog"] = configuration.Ui.SessionLog;
+        Target(root, "diagnostics")["debug"] = configuration.Diagnostics.Debug;
 
         if (apiKeys is not null)
         {

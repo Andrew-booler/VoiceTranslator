@@ -104,7 +104,7 @@
                           IsChecked="{Binding ShowAdvancedSettings, Mode=TwoWay}" />
 
                 <StackPanel x:Name="AdvancedSettingsPanel" Spacing="8" IsVisible="{Binding ShowAdvancedSettings}">
-                    <Grid ColumnDefinitions="150,320,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="8" ColumnSpacing="12">
+                    <Grid ColumnDefinitions="150,320,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="8" ColumnSpacing="12">
                         <TextBlock Grid.Row="0" Grid.Column="0" Text="断句停顿" VerticalAlignment="Center" />
                         <Slider Grid.Row="0" Grid.Column="1" Minimum="200" Maximum="1500" TickFrequency="50"
                                 Value="{Binding EndSilenceMs, Mode=TwoWay}" />
@@ -144,6 +144,14 @@
                                   SelectedItem="{Binding ChannelBiasOption, Mode=TwoWay}" />
                         <TextBlock Grid.Row="4" Grid.Column="2"
                                    Text="把译文只放到一侧，方便与原声区分；建议戴耳机。单声道设备会自动退化为正常输出"
+                                   VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" TextWrapping="Wrap" />
+
+                        <TextBlock Grid.Row="5" Grid.Column="0" Text="运行日志" VerticalAlignment="Center" />
+                        <CheckBox Grid.Row="5" Grid.Column="1"
+                                  Content="记录运行日志（排查问题时打开）"
+                                  IsChecked="{Binding DebugLoggingEnabled, Mode=TwoWay}" />
+                        <TextBlock Grid.Row="5" Grid.Column="2"
+                                   Text="日志写在软件目录的 logs 文件夹，最多占 10MB；保存后下次启动程序生效。日志里不会出现密钥"
                                    VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" TextWrapping="Wrap" />
                     </Grid>
                 </StackPanel>

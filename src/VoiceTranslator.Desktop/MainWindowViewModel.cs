@@ -122,6 +122,10 @@ public partial class MainWindowViewModel : ObservableObject
     [ObservableProperty]
     private string _recordFileName = string.Empty;
 
+    /// <summary>设置窗口「高级」里的日志开关（diagnostics.debug）：保存后下次启动生效。</summary>
+    [ObservableProperty]
+    private bool _debugLoggingEnabled;
+
     /// <summary>设置窗口「高级（一般不用改）」是否展开（用复选框控制，避免嵌套折叠面板点不开）。</summary>
     [ObservableProperty]
     private bool _showAdvancedSettings;
@@ -235,6 +239,7 @@ public partial class MainWindowViewModel : ObservableObject
         SessionLogEnabled = _configuration.Ui.SessionLog;
         SpeechThresholdDbfs = _configuration.Audio.Vad.SpeechThresholdDbfs;
         EndSilenceMs = _configuration.Audio.Vad.EndSilenceMs;
+        DebugLoggingEnabled = _configuration.Diagnostics.Debug;
         RefreshApiKeyStatus();
 
         _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
@@ -313,6 +318,8 @@ public partial class MainWindowViewModel : ObservableObject
     partial void OnMtApiKeyInputChanged(string value) => MarkSettingsChanged();
 
     partial void OnTtsApiKeyInputChanged(string value) => MarkSettingsChanged();
+
+    partial void OnDebugLoggingEnabledChanged(bool value) => MarkSettingsChanged();
 
     /// <summary>设置改动即提示「未保存」：保存按钮常驻可点，避免以为改完就生效。</summary>
     private void MarkSettingsChanged()
@@ -583,6 +590,7 @@ public partial class MainWindowViewModel : ObservableObject
     private void SaveSettings()
     {
         var apiKeys = ProviderApiKeys.FromInputs(AsrApiKeyInput, MtApiKeyInput, TtsApiKeyInput);
+        var debugChanged = DebugLoggingEnabled != _configuration.Diagnostics.Debug;
 
         var audio = _configuration.Audio with
         {
@@ -601,7 +609,13 @@ public partial class MainWindowViewModel : ObservableObject
             SourceLanguage = ResolveLanguage(),
             SessionLog = SessionLogEnabled,
         };
-        _configuration = _configuration with { Audio = audio, Ui = ui };
+        _configuration = _configuration with
+        {
+            Audio = audio,
+            Ui = ui,
+            // 日志开关只在启动时读取，保存后下次启动生效（命令行 --debug / 环境变量 VT_DEBUG 仍可覆盖）。
+            Diagnostics = _configuration.Diagnostics with { Debug = DebugLoggingEnabled },
+        };
         HasSaveError = false;
         SaveErrorText = string.Empty;
 
@@ -628,6 +642,11 @@ public partial class MainWindowViewModel : ObservableObject
             SettingsHint = apiKeys.HasAny
                 ? "已保存，下次开始会话生效；密钥只写进用户配置，界面不回显。"
                 : "已保存，下次开始会话生效。";
+            if (debugChanged)
+            {
+                SettingsHint += "日志开关下次启动程序生效。";
+            }
+
             StatusBarText = BuildStatusBar(_session?.CaptureSnapshot(), IsRunning);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
