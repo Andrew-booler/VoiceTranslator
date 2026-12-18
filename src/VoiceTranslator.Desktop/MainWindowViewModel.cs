@@ -61,7 +61,7 @@ public partial class MainWindowViewModel : ObservableObject
     private string _muteHintText = "系统静音：采集到的是静音，翻译暂时没有输出（会话仍在运行）。请取消系统静音，或打开字幕/会话记录查看已有内容。";
 
     [ObservableProperty]
-    private string _settingsHint = "音量与静音立即生效；其余设置点「保存设置」后，下次开始会话生效。字幕模式切换对之后到达的字幕立即生效。";
+    private string _settingsHint = "音量立即生效；其余设置点「保存设置」后，下次开始会话生效。字幕模式切换对之后到达的字幕立即生效。主界面的「静音译文」只是本次运行的临时开关，不会被保存。";
 
     /// <summary>设置是否有未保存的更改（界面常驻提示，避免以为改完就生效）。</summary>
     [ObservableProperty]
@@ -95,6 +95,10 @@ public partial class MainWindowViewModel : ObservableObject
     [ObservableProperty]
     private double _volume = 1.0;
 
+    /// <summary>
+    /// 译文静音：运行期临时开关（主界面按钮与 Ctrl+Alt+M 等效），不再作为设置项写入配置。
+    /// 旧键 audio.output.mute 只在启动时读作初始状态（兼容迁移，见 docs/音频链路设计.md §8）。
+    /// </summary>
     [ObservableProperty]
     private bool _mute;
 
@@ -276,8 +280,29 @@ public partial class MainWindowViewModel : ObservableObject
     /// <summary>热键/托盘用：按当前状态开始或停止会话。</summary>
     public Task ToggleSessionAsync() => IsRunning ? StopAsync() : StartAsync();
 
-    /// <summary>热键/托盘用：切换静音，运行中立即作用于播放器（FR-403、FR-503）。</summary>
-    public void ToggleMute() => Mute = !Mute;
+    /// <summary>热键/托盘/主界面按钮共用：切换静音，运行中立即作用于播放器（FR-403、FR-503）。</summary>
+    [RelayCommand]
+    public void ToggleMute()
+    {
+        // 播报关闭时既不合成都不是播，静音没有意义：按钮置灰，热键同样不生效，两个入口语义一致。
+        if (!CanToggleMute)
+        {
+            return;
+        }
+
+        Mute = !Mute;
+    }
+
+    /// <summary>当前实际是否在播报译文：运行中看会话启动时的取值，空闲看待保存的设置。</summary>
+    public bool OutputSpeaking => IsRunning ? _sessionSpeak : SpeakOutput;
+
+    /// <summary>静音按钮是否可用（只在播报开启时才有意义）。</summary>
+    public bool CanToggleMute => OutputSpeaking;
+
+    /// <summary>静音按钮文案：播报关闭时直接写明原因，避免以为点了没反应。</summary>
+    public string MuteButtonText => !OutputSpeaking
+        ? "静音（未开启播报）"
+        : Mute ? "取消静音" : "静音译文";
 
     partial void OnVolumeChanged(double value)
     {
@@ -288,7 +313,19 @@ public partial class MainWindowViewModel : ObservableObject
     partial void OnMuteChanged(bool value)
     {
         _session?.SetOutputMute(value);
-        MarkSettingsChanged();
+        OnPropertyChanged(nameof(MuteButtonText));
+        if (!IsRunning)
+        {
+            // 空闲时也要刷新状态栏里的「（静音）」标记；运行中由轮询刷新。
+            StatusBarText = BuildStatusBar(_session?.CaptureSnapshot(), running: false);
+        }
+    }
+
+    partial void OnIsRunningChanged(bool value)
+    {
+        OnPropertyChanged(nameof(OutputSpeaking));
+        OnPropertyChanged(nameof(CanToggleMute));
+        OnPropertyChanged(nameof(MuteButtonText));
     }
 
     partial void OnInputSourceOptionChanged(ChoiceOption value) => MarkSettingsChanged();
@@ -301,7 +338,18 @@ public partial class MainWindowViewModel : ObservableObject
 
     partial void OnEchoEnabledChanged(bool value) => MarkSettingsChanged();
 
-    partial void OnSpeakOutputChanged(bool value) => MarkSettingsChanged();
+    partial void OnSpeakOutputChanged(bool value)
+    {
+        MarkSettingsChanged();
+        OnPropertyChanged(nameof(OutputSpeaking));
+        OnPropertyChanged(nameof(CanToggleMute));
+        OnPropertyChanged(nameof(MuteButtonText));
+        if (!IsRunning)
+        {
+            // 空闲时「播报/只出字幕」变了，状态栏的音量与静音段也要跟着出现或消失。
+            StatusBarText = BuildStatusBar(_session?.CaptureSnapshot(), running: false);
+        }
+    }
 
     partial void OnDuckingOptionChanged(ChoiceOption value) => MarkSettingsChanged();
 
@@ -334,7 +382,7 @@ public partial class MainWindowViewModel : ObservableObject
         SaveConfirmationText = string.Empty;
         HasSaveError = false;
         SaveErrorText = string.Empty;
-        SettingsHint = "有未保存的更改：点「保存设置」后生效（音量与静音已即时生效）。";
+        SettingsHint = "有未保存的更改：点「保存设置」后生效（音量已即时生效；静音按钮是本次运行的临时开关）。";
     }
 
     /// <summary>密钥状态文案：只显示来源与末几位，绝不回显完整密钥（NFR-08）。</summary>
@@ -380,6 +428,18 @@ public partial class MainWindowViewModel : ObservableObject
         FloatingStoppedVisible = !IsRunning && !empty;
     }
 
+    /// <summary>
+    /// 启动会话用的配置：音量与静音是运行期状态（静音已不是设置项），
+    /// 开始会话时随界面当前值带入，避免「调了音量 / 按了静音，一重新开始就丢」。
+    /// </summary>
+    private AppConfiguration BuildSessionConfiguration() => _configuration with
+    {
+        Audio = _configuration.Audio with
+        {
+            Output = _configuration.Audio.Output with { Volume = Volume, Mute = Mute },
+        },
+    };
+
     [RelayCommand]
     public async Task StartAsync()
     {
@@ -397,13 +457,15 @@ public partial class MainWindowViewModel : ObservableObject
         VoiceSession? session = null;
         try
         {
-            var (recognizer, translator, synthesizers) = SessionFactory.CreateReal(_configuration);
+            // 音量与静音属于运行期状态（静音已不是设置项）：开始会话时把界面上的当前值带进会话配置。
+            var sessionConfiguration = BuildSessionConfiguration();
+            var (recognizer, translator, synthesizers) = SessionFactory.CreateReal(sessionConfiguration);
             session = new VoiceSession(
-                _configuration,
+                sessionConfiguration,
                 recognizer,
                 translator,
                 synthesizers,
-                _configuration.Ui.SourceLanguage);
+                sessionConfiguration.Ui.SourceLanguage);
             session.Start();
 
             _session = session;
@@ -411,8 +473,8 @@ public partial class MainWindowViewModel : ObservableObject
             _subtitleHistory.Clear();
             SubtitleText = string.Empty;
             _sessionStartedAt = DateTimeOffset.Now;
-            _sessionLogActive = _configuration.Ui.SessionLog;
-            _sessionSpeak = _configuration.Audio.Output.Speak;
+            _sessionLogActive = sessionConfiguration.Ui.SessionLog;
+            _sessionSpeak = sessionConfiguration.Audio.Output.Speak;
             HasMuteHint = false;
             HasSessionSummary = false;
             SessionSummaryText = string.Empty;
@@ -600,7 +662,9 @@ public partial class MainWindowViewModel : ObservableObject
                 SpeechThresholdDbfs = SpeechThresholdDbfs,
                 EndSilenceMs = (int)Math.Round(EndSilenceMs),
             },
-            Output = _configuration.Audio.Output with { Volume = Volume, Mute = Mute, Speak = SpeakOutput, Ducking = DuckingOption.Value, ChannelBias = ChannelBiasOption.Value },
+            // 静音是运行期开关，不写回配置：这里保留 audio.output.mute 的旧值（兼容迁移），
+            // 界面上的静音/取消静音只在本次运行内生效。
+            Output = _configuration.Audio.Output with { Volume = Volume, Speak = SpeakOutput, Ducking = DuckingOption.Value, ChannelBias = ChannelBiasOption.Value },
             Echo = _configuration.Audio.Echo with { Enabled = EchoEnabled },
         };
         var ui = _configuration.Ui with
@@ -760,12 +824,17 @@ public partial class MainWindowViewModel : ObservableObject
         var keys = "密钥来源："
             + $"识别 {providers.Asr.ApiKeySource.ToDisplayName()}｜翻译 {providers.Mt.ApiKeySource.ToDisplayName()}｜"
             + $"合成 {providers.Tts.ApiKeySource.ToDisplayName()}";
-        var speak = (running ? _sessionSpeak : SpeakOutput) ? "播报译文" : "只出字幕（不播报）";
+        var speaking = running ? _sessionSpeak : SpeakOutput;
+        var speak = speaking ? "播报译文" : "只出字幕（不播报）";
+        // 播报关闭时没有合成与播放，音量/静音/声道偏置都不适用：状态栏不再显示，避免误导。
+        var output = speaking
+            ? $"｜音量 {Volume * 100:F0}%{(Mute ? "（静音）" : string.Empty)}{ChannelBiasText}"
+            : string.Empty;
 
         if (snapshot is null)
         {
             return $"{keys}\n状态：空闲｜{LanguageOption}｜音源：{InputSourceOption}｜{speak}｜字幕：{SubtitleModeOption}"
-                + $"｜音量 {Volume * 100:F0}%{(Mute ? "（静音）" : string.Empty)}{ChannelBiasText}";
+                + output;
         }
 
         var latest = snapshot.SegmentSummaries.LastOrDefault(
@@ -798,7 +867,7 @@ public partial class MainWindowViewModel : ObservableObject
 
         return keys
             + $"\n状态：{state} {elapsed}｜{speak}｜音源：{snapshot.InputSource}｜采集设备：{device}"
-            + $"｜音量 {Volume * 100:F0}%{(Mute ? "（静音）" : string.Empty)}{ChannelBiasText}｜最近延迟：{latency}{stopTail}"
+            + $"{output}｜最近延迟：{latency}{stopTail}"
             + $"\n计数：已提交 {snapshot.SubmittedSegments} 段｜处理中 {snapshot.PendingSegments}｜回声过滤 {snapshot.EchoSuppressedCount}"
             + $"｜积压丢弃 {snapshot.BacklogDrops}｜阶段暂停丢弃 {snapshot.StagePausedDrops}｜停止丢弃 {snapshot.StoppedDrops}"
             + (snapshot.CaptureRecoveries > 0 ? $"｜设备重建 {snapshot.CaptureRecoveries} 次" : string.Empty)

@@ -333,7 +333,11 @@ public partial class MainWindow : Window
 
         if (_muteItem is not null)
         {
-            _muteItem.Header = viewModel.Mute ? "取消静音译文（Ctrl+Alt+M）" : "静音译文（Ctrl+Alt+M）";
+            // 与主界面按钮同源：播报关闭时托盘项也置灰，标题直接写明原因。
+            _muteItem.IsEnabled = viewModel.CanToggleMute;
+            _muteItem.Header = viewModel.CanToggleMute
+                ? viewModel.Mute ? "取消静音译文（Ctrl+Alt+M）" : "静音译文（Ctrl+Alt+M）"
+                : "静音译文（未开启播报）";
         }
 
         if (_subtitleItem is not null)
@@ -349,7 +353,9 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (e.PropertyName is nameof(MainWindowViewModel.IsRunning) or nameof(MainWindowViewModel.Mute))
+        if (e.PropertyName is nameof(MainWindowViewModel.IsRunning)
+            or nameof(MainWindowViewModel.Mute)
+            or nameof(MainWindowViewModel.SpeakOutput))
         {
             SyncTray(viewModel);
         }

@@ -77,35 +77,52 @@
             </Button>
         </Grid>
 
-        <!-- 第二行：最常用的三个开关（翻译方向 / 是否播报 / 静音）与保存 -->
+        <!-- 第二行：最常用的开关（翻译方向 / 是否播报）＋ 第二行的临时静音、保存与提示
+             第一行只放设置控件，提示与保存按钮单独一行：窄窗口下保存按钮不会被挤到窗口外。
+             静音是运行期开关（不再写进设置）：放在第二行左侧，避免最小宽度下把翻译方向下拉挤成省略号；
+             播报关闭时按钮置灰并写明原因。 -->
         <Border Grid.Row="1" Background="#14FFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="8" Padding="12">
-            <Grid ColumnDefinitions="Auto,300,Auto,Auto,*" ColumnSpacing="12">
-                <TextBlock Grid.Column="0" Text="翻译方向" VerticalAlignment="Center" FontWeight="SemiBold" />
-                <ComboBox Grid.Column="1"
-                          HorizontalAlignment="Stretch"
-                          ItemsSource="{Binding LanguageOptions}"
-                          SelectedItem="{Binding LanguageOption, Mode=TwoWay}" />
-                <CheckBox Grid.Column="2"
-                          Content="播报译文（关闭=只看字幕）"
-                          IsChecked="{Binding SpeakOutput, Mode=TwoWay}"
-                          VerticalAlignment="Center" />
-                <CheckBox Grid.Column="3"
-                          Content="静音译文"
-                          IsChecked="{Binding Mute, Mode=TwoWay}"
-                          VerticalAlignment="Center" />
-                <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
-                    <TextBlock Text="有未保存的更改"
-                               IsVisible="{Binding HasUnsavedChanges}"
-                               Foreground="#FFFFC94D"
-                               FontSize="12"
-                               VerticalAlignment="Center" />
-                    <TextBlock Text="{Binding SaveConfirmationText}"
-                               IsVisible="{Binding HasSaveConfirmation}"
-                               Foreground="#FF7BD88F"
-                               FontSize="12"
-                               VerticalAlignment="Center" />
-                    <Button Content="保存设置" Command="{Binding SaveSettingsCommand}" />
-                </StackPanel>
+            <Grid RowDefinitions="Auto,Auto" RowSpacing="8">
+                <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                    <TextBlock Grid.Column="0" Text="翻译方向" VerticalAlignment="Center" FontWeight="SemiBold" />
+                    <ComboBox Grid.Column="1"
+                              MinWidth="180"
+                              MaxWidth="300"
+                              HorizontalAlignment="Stretch"
+                              ItemsSource="{Binding LanguageOptions}"
+                              SelectedItem="{Binding LanguageOption, Mode=TwoWay}" />
+                    <CheckBox Grid.Column="2"
+                              Content="播报译文（关闭=只看字幕）"
+                              IsChecked="{Binding SpeakOutput, Mode=TwoWay}"
+                              VerticalAlignment="Center" />
+                </Grid>
+
+                <Grid Grid.Row="1" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                    <Button Grid.Column="0"
+                            Content="{Binding MuteButtonText}"
+                            Command="{Binding ToggleMuteCommand}"
+                            IsEnabled="{Binding CanToggleMute}"
+                            ToolTip.Tip="临时静音本次运行的译文，不写入设置；与 Ctrl+Alt+M 相同"
+                            VerticalAlignment="Center" />
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <TextBlock Text="有未保存的更改"
+                                   IsVisible="{Binding HasUnsavedChanges}"
+                                   Foreground="#FFFFC94D"
+                                   FontSize="12"
+                                   TextWrapping="Wrap"
+                                   VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding SaveConfirmationText}"
+                                   IsVisible="{Binding HasSaveConfirmation}"
+                                   Foreground="#FF7BD88F"
+                                   FontSize="12"
+                                   TextWrapping="Wrap"
+                                   VerticalAlignment="Center" />
+                    </StackPanel>
+                    <Button Grid.Column="2"
+                            Content="保存设置"
+                            Command="{Binding SaveSettingsCommand}"
+                            HorizontalAlignment="Right" />
+                </Grid>
             </Grid>
         </Border>
 
@@ -176,7 +193,7 @@
         </Border>
 
         <StackPanel Grid.Row="6" Spacing="4">
-            <TextBlock Text="热键：Ctrl+Alt+S 开始/停止会话｜Ctrl+Alt+M 静音译文｜Ctrl+Alt+H 显示/隐藏主窗口"
+            <TextBlock Text="热键：Ctrl+Alt+S 开始/停止会话｜Ctrl+Alt+M 静音/取消静音（播报关闭时不生效）｜Ctrl+Alt+H 显示/隐藏主窗口"
                        FontSize="12"
                        Foreground="#FF9A9A9A"
                        TextWrapping="Wrap" />

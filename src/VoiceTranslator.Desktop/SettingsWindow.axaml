@@ -77,7 +77,7 @@
                     <Slider Grid.Row="2" Grid.Column="1" Minimum="0" Maximum="1" TickFrequency="0.05"
                             Value="{Binding Volume, Mode=TwoWay}" />
                     <TextBlock Grid.Row="2" Grid.Column="2"
-                               Text="只影响本应用播出的译文，立即生效（勾选主窗口「静音译文」可快速静音）"
+                               Text="只影响本应用播出的译文，立即生效（主界面「静音译文」按钮可临时静音，Ctrl+Alt+M 等效；该按钮不写入设置）"
                                VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" TextWrapping="Wrap" />
 
                     <TextBlock Grid.Row="3" Grid.Column="0" Text="会话记录" VerticalAlignment="Center" />
