@@ -1,6 +1,16 @@
 # VoiceTranslator
 
-> 本文件只做导航：入口在哪、怎么跑、什么不能做。架构、需求与决策细节不放这里。
+> 本文件只做导航与边界：项目定位、入口在哪、怎么跑、什么不能做。架构、需求与决策细节不放这里。
+
+## 项目定位
+
+VoiceTranslator 是一款 Windows 桌面实时同传工具：截取系统混音、指定应用音源或麦克风输入，经 ASR → 翻译 → TTS 三段式管线实时播出目标语言语音，并支持字幕显示与会话记录，优先保证低延迟。
+
+## 关键目录
+
+- `src/VoiceTranslator.Core`：跨平台核心层，包含配置分层与密钥优先级、段契约与状态机、调度/丢弃/熔断、VAD/环形缓冲/播放队列、三个供应商接口（ASR / 翻译 / TTS）与阿里云实现及替身、日志与文案。
+- `src/VoiceTranslator.Desktop`：Windows 桌面宿主，包含 Avalonia 主窗/设置/字幕浮窗、WASAPI 环回与进程级环回采集、播放与 ducking/channelBias、会话装配、`--verify-*` 诊断入口。
+- `docs`：需求与决策的单一权威来源，包含需求编号、决策台账、架构/音频/管线设计、测试策略、roadmap、验收清单（逐条标注「已实测取证 / 仅单测覆盖 / 未取证」）。
 
 ## 入口
 
@@ -28,6 +38,12 @@ dotnet build src/VoiceTranslator.Desktop/VoiceTranslator.Desktop.csproj -c Relea
 ## 会话开始先读
 
 1. `docs/README.md` → 2. `docs/roadmap.md`（当前里程碑）→ 3. `docs/开发规范.md` 与本次相关的设计文档、实际代码。
+
+## 边界
+
+- `docs` 中的需求编号（FR/NFR）、决策编号（D-xx）、延迟口径与段契约属于既定基线，未经决策记录登记不要改动。
+- `voiceData` 语料、`artifacts`（本地 .NET SDK、发布产物、评测输出）、`appsettings.Local.json` 与真实密钥不入库，也不属于本仓范围。
+- 移动端迁移、端到端语音大模型、AEC/虚拟声卡均为已批准后置项，不属于当前里程碑。
 
 ## 禁止
 
