@@ -42,6 +42,7 @@
 
 ```
 ├── README.md                        # 本文件：项目概览与文档入口
+├── AGENTS.md                        # 项目级规范导航：入口、构建与测试命令、禁止事项
 ├── .gitignore
 ├── docs/                            # 全部正式文档（索引见 docs/README.md）
 │   ├── README.md                    #   文档索引与维护约定
