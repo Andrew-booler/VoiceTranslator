@@ -32,6 +32,8 @@ coverage/
 voiceData/
 
 # 工具与系统
+# .trae/ 为工具侧生成的 MCP 缓存与本地工作区数据，不入库
+.trae/
 node_modules/
 __pycache__/
 .idea/
