@@ -42,13 +42,27 @@ public static class SessionRecordFormatter
                 .Append(segment.DropReason is { } reason ? DescribeDropReason(reason) : string.Empty).Append('\t')
                 .Append(Escape(segment.SourceText)).Append('\t')
                 .Append(Escape(segment.TranslatedText)).Append('\t')
-                .Append(segment.Latency is { } latency
-                    ? latency.TotalMilliseconds.ToString("F0", CultureInfo.InvariantCulture)
-                    : string.Empty)
+                .Append(FormatLatency(segment))
                 .AppendLine();
         }
 
         return builder.ToString();
+    }
+
+    /// <summary>
+    /// 首帧延迟列与 JSONL 的 <c>slEstMs</c> 同一算法（两端各取毫秒整数再相减），
+    /// 保证「导出文件能算出的数字 = 报告里的数字」（FR-702）。
+    /// </summary>
+    private static string FormatLatency(SegmentSummary segment)
+    {
+        if (segment.Latency is not { } latency)
+        {
+            return string.Empty;
+        }
+
+        var submittedAt = segment.PcmEnd + latency;
+        var latencyMs = SegmentTiming.PlaybackLatencyMs(segment.PcmEnd, submittedAt);
+        return latencyMs is { } value ? value.ToString(CultureInfo.InvariantCulture) : string.Empty;
     }
 
     /// <summary>状态列：Completed/Dropped 用中文，其它中间态保留枚举名（正常记录里不会出现）。</summary>
