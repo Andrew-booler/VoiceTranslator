@@ -12,6 +12,7 @@ internal static class ContractFixtures
 {
     public const string Playback = "session-20261229-101500.latency.jsonl";
     public const string NonPlayback = "session-20261229-110000.latency.jsonl";
+    public const string Basis = "session-20261229-121500.latency.jsonl";
 
     public static string Read(string fileName) =>
         File.ReadAllText(RepoPaths.TestData(fileName), Encoding.UTF8);
