@@ -142,8 +142,13 @@ public sealed class EarlyCommitCoordinatorTests
 
         var units = recognized.ToArray();
         Assert.Equal(new[] { "Five times.", "You gotta practice a lot.", "Six times." }, units.Select(unit => unit.Text));
-        // 这条路径来自 sentence_end 冲刷，强制标记仍为否；拆分计数用于观测额外翻译调用。
-        Assert.All(units, unit => Assert.False(unit.Forced));
+        // 这条路径来自 sentence_end 冲刷：拆成多句后每句的 PcmEnd 是按字数分摊的估计值，
+        // 按契约 §10.10 E-8 记为 SplitShare（因此 Forced 为真，与「强制截断」的 ForcedTruncation 区分开）。
+        Assert.All(units, unit =>
+        {
+            Assert.Equal(SegmentAudioOrigin.SplitShare, unit.AudioOrigin);
+            Assert.True(unit.Forced);
+        });
         Assert.Equal(2, coordinator.SplitUnits);
         Assert.Equal(1, coordinator.ForcedTruncations);
 

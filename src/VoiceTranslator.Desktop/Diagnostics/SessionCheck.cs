@@ -371,26 +371,35 @@ internal static class SessionCheck
         Console.WriteLine();
         Console.WriteLine("[session] 延迟口径：SL/TL 的起点 PcmEnd 是服务端断句回推的估计值（系统性偏小）；"
                           + "CF 两端都是本地单调打点；TTFTA 每会话 1 个样本（首个真正出声的段）");
-        PrintMetric("SL(估计)", SessionLatencyExport.KeySl, summary.SlEst, summary.Verdict);
-        PrintMetric("CF(送翻→首帧)", SessionLatencyExport.KeyCf, summary.CommitToFirstFrame, summary.Verdict);
-        PrintMetric("TL(估计)", SessionLatencyExport.KeyTtl, summary.TlEst, summary.Verdict);
+        PrintMetric("SL(估计)", SessionLatencyExport.KeySl, summary.Sl, summary.Verdict);
+        PrintMetric("CF(送翻→首帧)", SessionLatencyExport.KeyCf, summary.Cf, summary.Verdict);
+        PrintMetric("TL(估计)", SessionLatencyExport.KeyTl, summary.Tl, summary.Verdict);
 
         Console.WriteLine(summary.Ttfta.N == 0
-            ? $"[session] TTFTA：样本不足（n=0，本次会话没有段送入输出设备；判定 {summary.Verdict[SessionLatencyExport.KeyTtfta]}）"
-            : $"[session] TTFTA：{summary.Ttfta.Ms}ms（段 {summary.Ttfta.SegmentId}，n=1；"
+            ? $"[session] {SessionLatencyExport.KeyTtfta}：样本不足（n=0，本次会话没有段送入输出设备；判定 {summary.Verdict[SessionLatencyExport.KeyTtfta]}）"
+            : $"[session] {SessionLatencyExport.KeyTtfta}：{summary.Ttfta.Ms}ms（段 {summary.Ttfta.SegmentId}，n=1；"
               + $"充分度 {summary.Sufficiency[SessionLatencyExport.KeyTtfta]}，判定 {summary.Verdict[SessionLatencyExport.KeyTtfta]}）");
 
         Console.WriteLine("[session] 阶段耗时（毫秒）："
-                          + $"mt {DescribeStage(summary.Mt)}；TTS 首包 {DescribeStage(summary.TtsFirstPacket)}；"
-                          + $"播放启动 {DescribeStage(summary.PlayStart)}；识别收尾 {DescribeStage(summary.AsrFinalize)}");
+                          + $"{SessionLatencyExport.KeyMt} {DescribeStage(summary.Mt)}；"
+                          + $"{SessionLatencyExport.KeyTtsFirstPacket} {DescribeStage(summary.TtsFirstPacket)}；"
+                          + $"{SessionLatencyExport.KeyPlayStart} {DescribeStage(summary.PlayStart)}；"
+                          + $"{SessionLatencyExport.KeyAsrFinalize} {DescribeStage(summary.AsrFinalize)}");
 
         var coverage = summary.SampleCoverage;
         Console.WriteLine("[session] 入样覆盖率（入样/提交）："
-                          + $"sl {coverage[SessionLatencyExport.KeySl].Sample}/{coverage[SessionLatencyExport.KeySl].Submitted}，"
-                          + $"cf {coverage[SessionLatencyExport.KeyCf].Sample}/{coverage[SessionLatencyExport.KeyCf].Submitted}，"
-                          + $"tl {coverage[SessionLatencyExport.KeyTtl].Sample}/{coverage[SessionLatencyExport.KeyTtl].Submitted}；"
-                          + $"丢弃分布 {DescribeDropBreakdown(summary.DropBreakdown)}；"
+                          + string.Join(
+                              "，",
+                              SessionLatencyExport.SegmentMetricKeys.Select(key =>
+                                  $"{key} {coverage[key].Sample}/{coverage[key].Submitted}"
+                                  + (coverage[key].Ratio is { } ratio ? $"（{ratio:P1}）" : "（提交段为 0，比例无定义）")))
+                          + $"；丢弃分布 {DescribeDropBreakdown(summary.DropBreakdown)}；"
                           + $"门槛 {summary.ThresholdProfile.Id}");
+        if (coverage[SessionLatencyExport.KeySl].Ratio is < 0.9)
+        {
+            // E-4：覆盖率 <90% 时任何 P50/P95 不得单独引用，必须并列丢弃原因分布（D-19 硬规则）。
+            Console.WriteLine("[session] 注意：SL 入样覆盖率低于 90%，引用分位时必须并列上面的丢弃原因分布。");
+        }
     }
 
     private static void PrintMetric(
@@ -434,7 +443,7 @@ internal static class SessionCheck
                 snapshot.InputSource,
                 snapshot.CaptureDevice);
             Directory.CreateDirectory(directory);
-            var path = Path.Combine(directory, SessionLatencyExport.FileNameFor(startedAt));
+            var path = Path.Combine(directory, SessionLatencyExport.FileNameFor(snapshot.SessionId));
             File.WriteAllText(
                 path,
                 SessionLatencyExport.BuildJsonl(metadata, snapshot.Segments, (int)snapshot.SubmittedSegments),

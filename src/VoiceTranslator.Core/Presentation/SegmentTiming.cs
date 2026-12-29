@@ -79,8 +79,8 @@ public sealed record SegmentTiming(
     /// <summary>段全生命周期：终态时刻 − 段音频起点。</summary>
     public int? TotalMs => EndedAtMs is { } ended ? ended - PcmStartMs : null;
 
-    /// <summary>NFR-02 的单段不达标计数：SL 估计值超过 4s。</summary>
-    public bool Over4s => SlEstMs is > 4000;
+    /// <summary>NFR-02 的单段不达标计数：SL 估计值超过 4s；SL 缺失时为 null（真值不可判定，不用 false 冒充）。</summary>
+    public bool? Over4s => SlEstMs is { } slEst ? slEst > 4000 : null;
 
     /// <summary>
     /// 把段投影成导出记录；非终态段抛 <see cref="InvalidOperationException"/>（导出只处理已完成/已丢弃的段）。
@@ -115,24 +115,29 @@ public sealed record SegmentTiming(
             ToMilliseconds(segment.FirstPlaybackFrameSubmittedAt),
             ToMilliseconds(segment.EndedAt),
             segment.SourceText,
-            segment.TranslatedText);
+            segment.TranslatedText,
+            segment.EchoStrategy?.ToString());
     }
 
     /// <summary>
-    /// <c>PcmEnd</c> 的来源，把「口径」写进数据而不是代码分支：由既有打点推导，强制截断/停止尾段 → <c>forced-truncation</c>；
-    /// 提前送翻的自然断句（有送翻信号打点）→ <c>server-sentence-end</c>；其余（本地切段路径）→ <c>local-vad</c>。
-    /// 契约里的 <c>stop-flush</c> 与 <c>split-share</c> 目前无法从段打点区分（都在 <see cref="Segment.ForcedTruncation"/> 里），
-    /// 待段契约补打点后再细分，本方法不新增字段代替。
+    /// <c>PcmEnd</c> 的来源，只由 <see cref="Segment.AudioOrigin"/> 单值映射（E-8），
+    /// 不从 <see cref="Segment.ForcedTruncation"/>、<see cref="Segment.CommitTriggeredAt"/> 或文本反推。
     /// </summary>
     public static string DescribePcmEndBasis(Segment segment)
     {
         ArgumentNullException.ThrowIfNull(segment);
-        if (segment.ForcedTruncation)
+        return segment.AudioOrigin switch
         {
-            return "forced-truncation";
-        }
-
-        return segment.CommitTriggeredAt is null ? "local-vad" : "server-sentence-end";
+            SegmentAudioOrigin.LocalVad => "local-vad",
+            SegmentAudioOrigin.ServerSentenceEnd => "server-sentence-end",
+            SegmentAudioOrigin.ForcedTruncation => "forced-truncation",
+            SegmentAudioOrigin.StopFlush => "stop-flush",
+            SegmentAudioOrigin.SplitShare => "split-share",
+            _ => throw new ArgumentOutOfRangeException(
+                nameof(segment),
+                segment.AudioOrigin,
+                "未知的段音频来源，无法映射 pcmEndBasis。"),
+        };
     }
 
     /// <summary>时刻四舍五入为毫秒整数（导出与打印统一口径，避免浮点秒噪声）。</summary>

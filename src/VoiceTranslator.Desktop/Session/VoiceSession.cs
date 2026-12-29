@@ -709,7 +709,8 @@ internal sealed class VoiceSession : IAsyncDisposable
             utterance.PcmStart,
             utterance.PcmEnd,
             utterance.TriggeredAt,
-            utterance.Forced);
+            utterance.Forced,
+            utterance.AudioOrigin);
 
         try
         {

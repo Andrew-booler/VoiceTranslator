@@ -35,7 +35,7 @@ public sealed record LatencyExportMetadata(
     string OperatingSystem,
     string Architecture);
 
-/// <summary>段级指标汇总：n、P50/P95、最小值/最大值与单段超 4s 计数；无样本时分位一律为 null。</summary>
+/// <summary>段级指标汇总：n、P50/P95、最小值/最大值与单段超 4s 计数；无样本时分位与测量值为 null。</summary>
 public sealed record LatencyMetricSummary(
     int N,
     int? P50Ms,
@@ -44,34 +44,51 @@ public sealed record LatencyMetricSummary(
     int? MaxMs,
     int Over4s);
 
-/// <summary>阶段耗时汇总：只要 n 与 P50/P95（阶段耗时没有 4s 门槛）。</summary>
-public sealed record LatencyStageSummary(int N, int? P50Ms, int? P95Ms);
+/// <summary>阶段耗时汇总：n/P50/P95/最小值/最大值（阶段类指标本期无门槛，也没有 4s 计数）。</summary>
+public sealed record LatencyStageSummary(int N, int? P50Ms, int? P95Ms, int? MinMs, int? MaxMs);
 
 /// <summary>会话级首音延迟：每会话一个样本（首个真正出声的段）。</summary>
 public sealed record TtftaSummary(int N, int? Ms, string? SegmentId);
 
-/// <summary>入样覆盖率：<see cref="Sample"/> 为入样段数，<see cref="Submitted"/> 为提交段数。</summary>
-public sealed record LatencySampleCoverage(int Sample, int Submitted);
+/// <summary>
+/// 入样覆盖率：<see cref="Sample"/> 为入样段数，<see cref="Submitted"/> 恒为 <c>submittedSegments</c>（E-4），
+/// <see cref="Ratio"/> 在提交段为 0 时为 null（E-6）。
+/// </summary>
+public sealed record LatencySampleCoverage(int Sample, int Submitted, double? Ratio);
+
+/// <summary>单个指标的门槛（毫秒整数）。</summary>
+public sealed record LatencyThreshold(int P50Ms, int P95Ms);
 
 /// <summary>
-/// 达标门槛（D-19-v1）：字段名固定、值随裁定变；<c>CF</c> 门槛待用户拍板，未给时不写该键，
-/// 对应判定为 <c>not-adjudicated</c>（不得填 0 或空字符串）。
+/// 达标门槛（D-19-v1）：字段与指标键固定、值随裁定变。没有门槛的指标在 <c>metrics</c> 里写 <c>null</c>，
+/// 对应判定恒为 <c>not-adjudicated</c>（E-3）。
 /// </summary>
 public sealed record LatencyThresholdProfile(
     string Id,
-    int SlP50Ms,
-    int SlP95Ms,
-    int TtftaP50Ms,
-    int TtftaP95Ms,
-    int? CfP50Ms = null,
-    int? CfP95Ms = null)
+    IReadOnlyDictionary<string, LatencyThreshold?> Metrics)
 {
-    /// <summary>D-19-v1：SL 门槛沿用需求 NFR-02（P50 ≤1.5s、P95 ≤2.5s）；TTFTA 沿用（P50 ≤3.0s、P95 ≤5.0s）。</summary>
-    public static LatencyThresholdProfile D19V1 { get; } = new("D-19-v1", 1500, 2500, 3000, 5000);
+    /// <summary>D-19-v1：SL 沿用 NFR-02（P50 ≤1.5s、P95 ≤2.5s）；TTFTA 沿用（P50 ≤3.0s、P95 ≤5.0s）；其余本期无门槛。</summary>
+    public static LatencyThresholdProfile D19V1 { get; } = new(
+        "D-19-v1",
+        new Dictionary<string, LatencyThreshold?>(StringComparer.Ordinal)
+        {
+            [SessionLatencyExport.KeySl] = new LatencyThreshold(1500, 2500),
+            [SessionLatencyExport.KeyCf] = null,
+            [SessionLatencyExport.KeyTl] = null,
+            [SessionLatencyExport.KeyTtfta] = new LatencyThreshold(3000, 5000),
+            [SessionLatencyExport.KeyMt] = null,
+            [SessionLatencyExport.KeyTtsFirstPacket] = null,
+            [SessionLatencyExport.KeyPlayStart] = null,
+            [SessionLatencyExport.KeyAsrFinalize] = null,
+        });
+
+    /// <summary>该指标的门槛；键缺失或值为 null 表示本期不判定。</summary>
+    public LatencyThreshold? ThresholdFor(string key) =>
+        Metrics.TryGetValue(key, out var threshold) ? threshold : null;
 }
 
 /// <summary>
-/// 会话级汇总（JSONL 最后一行 <c>summary</c>）：分位、入样覆盖率、样本充分度三态与达标判定。
+/// 会话级汇总（JSONL 最后一行 <c>summary</c>）：8 个规范指标键的分位、入样覆盖率、样本充分度三态与达标判定。
 /// 三态只有 <c>acceptance</c>/<c>descriptive</c>/<c>insufficient</c>；
 /// 判定只有 <c>pass</c>/<c>fail</c>/<c>insufficient-samples</c>/<c>not-adjudicated</c>（不新造第四种）。
 /// </summary>
@@ -81,9 +98,9 @@ public sealed record LatencySummary(
     int DroppedSegments,
     IReadOnlyDictionary<string, int> DropBreakdown,
     IReadOnlyDictionary<string, LatencySampleCoverage> SampleCoverage,
-    LatencyMetricSummary SlEst,
-    LatencyMetricSummary CommitToFirstFrame,
-    LatencyMetricSummary TlEst,
+    LatencyMetricSummary Sl,
+    LatencyMetricSummary Cf,
+    LatencyMetricSummary Tl,
     LatencyStageSummary Mt,
     LatencyStageSummary TtsFirstPacket,
     LatencyStageSummary PlayStart,
@@ -95,9 +112,13 @@ public sealed record LatencySummary(
 
 /// <summary>
 /// 按段阶段耗时的取证导出（FR-702）：把段打点投影成 JSONL 的三类记录（session / segment / summary）。
-/// 全部是纯函数、无 I/O；读写文件由调用方承担。口径变更只改统计层，导出结构不变：
+/// 全部是纯函数、无 I/O；读写文件由调用方承担（NFR-07：实时路径不写盘）。
+/// <para>
+/// 写入时机按契约 §10.10 E-11 冻结为「会话停止时整份写」：崩溃、强杀、断电、异常退出的会话没有本文件，
+/// 取证时不得强杀进程，也不得用其它会话的文件替代。
+/// </para>
 /// <list type="bullet">
-/// <item>只写逐段原始打点，派生量（SL/CF/TL/阶段耗时）可按 docs 公式由原始字段重算；</item>
+/// <item>只写逐段原始打点，9 个派生量（SL/CF/TL/阶段耗时/over4s）按公式由原始字段重算（E-2）；</item>
 /// <item>门槛值只存在于 <see cref="LatencyThresholdProfile"/>，不写进界面、不散落在代码分支里。</item>
 /// </list>
 /// </summary>
@@ -109,12 +130,12 @@ public static class SessionLatencyExport
 
     public const string ClockOrigin = "capture-start";
 
-    /// <summary>汇总与判定里的指标键；SL/CF/TL/TTFTA 各自独立成列，禁止同表求分位。</summary>
+    /// <summary>规范指标键（8 个，E-10）：SL/CF/TL/TTFTA 各自独立成列，禁止同表求分位。</summary>
     public const string KeySl = "sl";
 
     public const string KeyCf = "cf";
 
-    public const string KeyTtl = "ttl";
+    public const string KeyTl = "tl";
 
     public const string KeyTtfta = "ttfta";
 
@@ -125,6 +146,31 @@ public static class SessionLatencyExport
     public const string KeyPlayStart = "playStart";
 
     public const string KeyAsrFinalize = "asrFinalize";
+
+    /// <summary>7 个段级指标键（<c>sampleCoverage</c> 覆盖它们，会话级的 <c>ttfta</c> 不入内，E-10 第 2 条）。</summary>
+    public static readonly IReadOnlyList<string> SegmentMetricKeys = new[]
+    {
+        KeySl,
+        KeyCf,
+        KeyTl,
+        KeyMt,
+        KeyTtsFirstPacket,
+        KeyPlayStart,
+        KeyAsrFinalize,
+    };
+
+    /// <summary>8 个规范指标键的固定顺序（sufficiency/verdict/thresholdProfile/metrics 共用）。</summary>
+    public static readonly IReadOnlyList<string> MetricKeys = new[]
+    {
+        KeySl,
+        KeyCf,
+        KeyTl,
+        KeyTtfta,
+        KeyMt,
+        KeyTtsFirstPacket,
+        KeyPlayStart,
+        KeyAsrFinalize,
+    };
 
     public const string SufficiencyAcceptance = "acceptance";
 
@@ -140,17 +186,36 @@ public static class SessionLatencyExport
 
     public const string VerdictNotAdjudicated = "not-adjudicated";
 
-    /// <summary>谈 P50 的最小样本量（沿用 roadmap §7 的 30 段口径，会话级按会话数同构沿用）。</summary>
+    /// <summary>谈 P50 的最小样本量（段级沿用 roadmap §7 的 30 段口径）。</summary>
     public const int DescriptiveSampleCount = 30;
 
-    /// <summary>可写入「达标」的最小样本量（100 段 / 100 会话）。</summary>
+    /// <summary>可写入「达标」的最小样本量（段级 100 段；会话级 100 会话）。</summary>
     public const int AcceptanceSampleCount = 100;
 
-    /// <summary>与现有 TSV 同目录、同前缀的文件名，便于配对（FR-702）。</summary>
-    public static string FileNameFor(DateTimeOffset startedAt) =>
-        $"session-{startedAt.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)}.latency.jsonl";
+    /// <summary>
+    /// 会话文件名主干（E-1 R-1）：<c>sessionId</c> 去掉最后一个连字符及其后的纯数字进程号。
+    /// 例：<c>session-20261229-140355-12345</c> → <c>session-20261229-140355</c>；TSV 与 JSONL 共用该主干。
+    /// </summary>
+    public static string SessionFileStem(string sessionId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        var index = sessionId.LastIndexOf('-');
+        var suffix = index >= 0 && index < sessionId.Length - 1 ? sessionId[(index + 1)..] : string.Empty;
+        if (index <= 0 || suffix.Length == 0 || !suffix.All(char.IsAsciiDigit))
+        {
+            throw new ArgumentException($"sessionId 必须以「-<进程号>」结尾：{sessionId}", nameof(sessionId));
+        }
 
-    /// <summary>按配置拼出会话元数据（不含密钥；设备名不拼接用户目录）。</summary>
+        return sessionId[..index];
+    }
+
+    /// <summary>与 TSV 同主干、可直接配对的 JSONL 文件名（E-1 R-4：导出时文件名不变）。</summary>
+    public static string FileNameFor(string sessionId) => SessionFileStem(sessionId) + ".latency.jsonl";
+
+    /// <summary>与 JSONL 同主干的 TSV 文件名（配对规则见 E-1 R-2）。</summary>
+    public static string TsvFileNameFor(string sessionId) => SessionFileStem(sessionId) + ".tsv";
+
+    /// <summary>按配置拼出会话元数据（不含密钥；设备名不拼接用户目录；ducking 用校验回退后的生效值，E-5）。</summary>
     public static LatencyExportMetadata CreateMetadata(
         AppConfiguration configuration,
         string sessionId,
@@ -197,7 +262,7 @@ public static class SessionLatencyExport
             .ToArray();
     }
 
-    /// <summary>session 记录行（首行）：会话一开始就存在的信息，崩溃后仍能对上号。</summary>
+    /// <summary>session 记录行（首行）：会话级元数据，用于跨会话比较前先确认同配置。</summary>
     public static string BuildSessionLine(LatencyExportMetadata metadata)
     {
         ArgumentNullException.ThrowIfNull(metadata);
@@ -228,7 +293,7 @@ public static class SessionLatencyExport
             writer.WriteNumber("maxUtteranceSeconds", metadata.Config.MaxUtteranceSeconds);
             writer.WriteNumber("ttsConcurrency", metadata.Config.TtsConcurrency);
             writer.WriteBoolean("echoSuppression", metadata.Config.EchoSuppression);
-            writer.WriteString("ducking", metadata.Config.Ducking);
+            writer.WriteString("ducking", NormalizeDucking(metadata.Config.Ducking));
             writer.WriteStartObject("model");
             writer.WriteString("asr", metadata.Config.AsrModel);
             writer.WriteString("mt", metadata.Config.MtModel);
@@ -238,7 +303,7 @@ public static class SessionLatencyExport
         });
     }
 
-    /// <summary>segment 记录行：原始打点 + 可按公式重算的派生量。</summary>
+    /// <summary>segment 记录行：原始打点 + 9 个必出派生键（值可为 null，不省略键，E-2）。</summary>
     public static string BuildSegmentLine(string sessionId, SegmentTiming timing)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
@@ -277,13 +342,13 @@ public static class SessionLatencyExport
             WriteNullableNumber(writer, "ttsFirstPacketMs", timing.TtsFirstPacketMs);
             WriteNullableNumber(writer, "playStartMs", timing.PlayStartMs);
             WriteNullableNumber(writer, "totalMs", timing.TotalMs);
-            writer.WriteBoolean("over4s", timing.Over4s);
+            WriteNullableBoolean(writer, "over4s", timing.Over4s);
         });
     }
 
     /// <summary>
     /// 汇总：分位用最近秩（<see cref="TextMetrics.Percentile"/>，不插值）；入样条件为「Completed 且所需打点非空」。
-    /// 不播报模式没有播放打点，<c>sl</c> 的 n=0，此时只报 n 与充分度，不报分位。
+    /// 样本不足 30 段不报分位（只报 n 与 min/max，逐段样本值在 segment 行里）；不播报模式 <c>sl</c> 的 n=0。
     /// </summary>
     public static LatencySummary Summarize(
         IReadOnlyList<SegmentTiming> timings,
@@ -296,64 +361,58 @@ public static class SessionLatencyExport
         var completed = timings.Where(timing => timing.State == SegmentTiming.StateCompleted).ToList();
         var dropped = timings.Where(timing => timing.State == SegmentTiming.StateDropped).ToList();
 
-        var slValues = completed.Where(timing => timing.SlEstMs.HasValue).Select(timing => timing.SlEstMs!.Value).ToList();
-        var cfValues = completed
-            .Where(timing => timing.CommitToFirstFrameMs.HasValue)
-            .Select(timing => timing.CommitToFirstFrameMs!.Value)
-            .ToList();
-        var tlValues = completed.Where(timing => timing.TlEstMs.HasValue).Select(timing => timing.TlEstMs!.Value).ToList();
-        var mtValues = completed.Where(timing => timing.MtMs.HasValue).Select(timing => timing.MtMs!.Value).ToList();
-        var ttsValues = completed
-            .Where(timing => timing.TtsFirstPacketMs.HasValue)
-            .Select(timing => timing.TtsFirstPacketMs!.Value)
-            .ToList();
-        var playValues = completed
-            .Where(timing => timing.PlayStartMs.HasValue)
-            .Select(timing => timing.PlayStartMs!.Value)
-            .ToList();
-        var asrValues = completed
-            .Where(timing => timing.AsrFinalizeMs.HasValue)
-            .Select(timing => timing.AsrFinalizeMs!.Value)
-            .ToList();
-
-        var slEst = SummarizeMetric(slValues, countOver4s: true);
-        var cf = SummarizeMetric(cfValues, countOver4s: false);
-        var tlEst = SummarizeMetric(tlValues, countOver4s: false);
-        var mt = SummarizeStage(mtValues);
-        var ttsFirstPacket = SummarizeStage(ttsValues);
-        var playStart = SummarizeStage(playValues);
-        var asrFinalize = SummarizeStage(asrValues);
+        var sl = SummarizeMetric(completed, timing => timing.SlEstMs, countOver4s: true);
+        var cf = SummarizeMetric(completed, timing => timing.CommitToFirstFrameMs, countOver4s: false);
+        var tl = SummarizeMetric(completed, timing => timing.TlEstMs, countOver4s: false);
+        var mt = SummarizeStage(completed, timing => timing.MtMs);
+        var ttsFirstPacket = SummarizeStage(completed, timing => timing.TtsFirstPacketMs);
+        var playStart = SummarizeStage(completed, timing => timing.PlayStartMs);
+        var asrFinalize = SummarizeStage(completed, timing => timing.AsrFinalizeMs);
         var ttfta = SummarizeTtfta(completed);
 
-        var coverage = new Dictionary<string, LatencySampleCoverage>(StringComparer.Ordinal)
+        var metricSamples = new Dictionary<string, int>(StringComparer.Ordinal)
         {
-            [KeySl] = new(slEst.N, submittedSegments),
-            [KeyCf] = new(cf.N, submittedSegments),
-            [KeyTtl] = new(tlEst.N, submittedSegments),
+            [KeySl] = sl.N,
+            [KeyCf] = cf.N,
+            [KeyTl] = tl.N,
+            [KeyMt] = mt.N,
+            [KeyTtsFirstPacket] = ttsFirstPacket.N,
+            [KeyPlayStart] = playStart.N,
+            [KeyAsrFinalize] = asrFinalize.N,
         };
 
-        var sufficiency = new Dictionary<string, string>(StringComparer.Ordinal)
+        var coverage = new Dictionary<string, LatencySampleCoverage>(StringComparer.Ordinal);
+        foreach (var key in SegmentMetricKeys)
         {
-            [KeySl] = DescribeSufficiency(slEst.N),
-            [KeyCf] = DescribeSufficiency(cf.N),
-            [KeyTtl] = DescribeSufficiency(tlEst.N),
-            [KeyTtfta] = DescribeSufficiency(ttfta.N),
-            [KeyMt] = DescribeSufficiency(mt.N),
-            [KeyTtsFirstPacket] = DescribeSufficiency(ttsFirstPacket.N),
-            [KeyPlayStart] = DescribeSufficiency(playStart.N),
-            [KeyAsrFinalize] = DescribeSufficiency(asrFinalize.N),
+            var sample = metricSamples[key];
+            coverage[key] = new LatencySampleCoverage(
+                sample,
+                submittedSegments,
+                submittedSegments == 0 ? null : Math.Round((double)sample / submittedSegments, 4));
+        }
+
+        var sampleCounts = new Dictionary<string, int>(metricSamples, StringComparer.Ordinal)
+        {
+            [KeyTtfta] = ttfta.N,
         };
+
+        var sufficiency = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var key in MetricKeys)
+        {
+            sufficiency[key] = DescribeSufficiency(sampleCounts[key]);
+        }
 
         var verdict = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            [KeySl] = Judge(slEst.N, slEst.P50Ms, slEst.P95Ms, profile.SlP50Ms, profile.SlP95Ms),
-            [KeyCf] = Judge(cf.N, cf.P50Ms, cf.P95Ms, profile.CfP50Ms, profile.CfP95Ms),
-            [KeyTtl] = Judge(tlEst.N, tlEst.P50Ms, tlEst.P95Ms, null, null),
-            [KeyTtfta] = Judge(ttfta.N, ttfta.Ms, ttfta.Ms, profile.TtftaP50Ms, profile.TtftaP95Ms),
-            [KeyMt] = Judge(mt.N, mt.P50Ms, mt.P95Ms, null, null),
-            [KeyTtsFirstPacket] = Judge(ttsFirstPacket.N, ttsFirstPacket.P50Ms, ttsFirstPacket.P95Ms, null, null),
-            [KeyPlayStart] = Judge(playStart.N, playStart.P50Ms, playStart.P95Ms, null, null),
-            [KeyAsrFinalize] = Judge(asrFinalize.N, asrFinalize.P50Ms, asrFinalize.P95Ms, null, null),
+            // 会话级指标按会话数判定（30/100 会话），段级按段数判定（30/100 段），不得互相套用。
+            [KeySl] = Judge(KeySl, sl.N, sl.P50Ms, sl.P95Ms, profile, sessionLevel: false),
+            [KeyCf] = Judge(KeyCf, cf.N, cf.P50Ms, cf.P95Ms, profile, sessionLevel: false),
+            [KeyTl] = Judge(KeyTl, tl.N, tl.P50Ms, tl.P95Ms, profile, sessionLevel: false),
+            [KeyTtfta] = JudgeTtfta(ttfta, profile),
+            [KeyMt] = Judge(KeyMt, mt.N, mt.P50Ms, mt.P95Ms, profile, sessionLevel: false),
+            [KeyTtsFirstPacket] = Judge(KeyTtsFirstPacket, ttsFirstPacket.N, ttsFirstPacket.P50Ms, ttsFirstPacket.P95Ms, profile, sessionLevel: false),
+            [KeyPlayStart] = Judge(KeyPlayStart, playStart.N, playStart.P50Ms, playStart.P95Ms, profile, sessionLevel: false),
+            [KeyAsrFinalize] = Judge(KeyAsrFinalize, asrFinalize.N, asrFinalize.P50Ms, asrFinalize.P95Ms, profile, sessionLevel: false),
         };
 
         var dropBreakdown = dropped
@@ -368,9 +427,9 @@ public static class SessionLatencyExport
             dropped.Count,
             dropBreakdown,
             coverage,
-            slEst,
+            sl,
             cf,
-            tlEst,
+            tl,
             mt,
             ttsFirstPacket,
             playStart,
@@ -381,7 +440,7 @@ public static class SessionLatencyExport
             verdict);
     }
 
-    /// <summary>summary 记录行（末行）：机器可读的唯一权威数据源。</summary>
+    /// <summary>summary 记录行（末行）：机器可读的唯一权威数据源（结构见契约 §10.10 E-10）。</summary>
     public static string BuildSummaryLine(LatencySummary summary)
     {
         ArgumentNullException.ThrowIfNull(summary);
@@ -400,65 +459,71 @@ public static class SessionLatencyExport
 
             writer.WriteEndObject();
 
-            writer.WriteStartObject("sampleCoverage");
-            foreach (var key in new[] { KeySl, KeyCf, KeyTtl })
-            {
-                var coverage = summary.SampleCoverage[key];
-                writer.WriteStartObject(key);
-                writer.WriteNumber("sample", coverage.Sample);
-                writer.WriteNumber("submitted", coverage.Submitted);
-                writer.WriteEndObject();
-            }
-
-            writer.WriteEndObject();
-
-            WriteMetric(writer, "slEst", summary.SlEst);
-            WriteMetric(writer, "commitToFirstFrame", summary.CommitToFirstFrame);
-            WriteMetric(writer, "tlEst", summary.TlEst);
-
-            writer.WriteStartObject("stages");
+            writer.WriteStartObject("metrics");
+            WriteMetric(writer, KeySl, summary.Sl);
+            WriteMetric(writer, KeyCf, summary.Cf);
+            WriteMetric(writer, KeyTl, summary.Tl);
+            WriteTtfta(writer, summary.Ttfta);
             WriteStage(writer, KeyMt, summary.Mt);
             WriteStage(writer, KeyTtsFirstPacket, summary.TtsFirstPacket);
             WriteStage(writer, KeyPlayStart, summary.PlayStart);
             WriteStage(writer, KeyAsrFinalize, summary.AsrFinalize);
             writer.WriteEndObject();
 
-            writer.WriteStartObject("ttfta");
-            writer.WriteNumber("n", summary.Ttfta.N);
-            WriteNullableNumber(writer, "ms", summary.Ttfta.Ms);
-            WriteNullableString(writer, "segmentId", summary.Ttfta.SegmentId);
+            writer.WriteStartObject("sampleCoverage");
+            foreach (var key in SegmentMetricKeys)
+            {
+                var coverage = summary.SampleCoverage[key];
+                writer.WriteStartObject(key);
+                writer.WriteNumber("sample", coverage.Sample);
+                writer.WriteNumber("submitted", coverage.Submitted);
+                if (coverage.Ratio is { } ratio)
+                {
+                    writer.WriteNumber("ratio", ratio);
+                }
+                else
+                {
+                    writer.WriteNull("ratio");
+                }
+
+                writer.WriteEndObject();
+            }
+
             writer.WriteEndObject();
 
             writer.WriteStartObject("sufficiency");
-            foreach (var pair in summary.Sufficiency)
+            foreach (var key in MetricKeys)
             {
-                writer.WriteString(pair.Key, pair.Value);
+                writer.WriteString(key, summary.Sufficiency[key]);
             }
 
             writer.WriteEndObject();
 
             writer.WriteStartObject("thresholdProfile");
             writer.WriteString("id", summary.ThresholdProfile.Id);
-            writer.WriteNumber("slP50Ms", summary.ThresholdProfile.SlP50Ms);
-            writer.WriteNumber("slP95Ms", summary.ThresholdProfile.SlP95Ms);
-            if (summary.ThresholdProfile.CfP50Ms is { } cfP50)
+            writer.WriteStartObject("metrics");
+            foreach (var key in MetricKeys)
             {
-                writer.WriteNumber("cfP50Ms", cfP50);
+                if (summary.ThresholdProfile.ThresholdFor(key) is { } threshold)
+                {
+                    writer.WriteStartObject(key);
+                    writer.WriteNumber("p50ms", threshold.P50Ms);
+                    writer.WriteNumber("p95ms", threshold.P95Ms);
+                    writer.WriteEndObject();
+                }
+                else
+                {
+                    writer.WriteNull(key);
+                }
             }
 
-            if (summary.ThresholdProfile.CfP95Ms is { } cfP95)
-            {
-                writer.WriteNumber("cfP95Ms", cfP95);
-            }
-
-            writer.WriteNumber("ttftaP50Ms", summary.ThresholdProfile.TtftaP50Ms);
-            writer.WriteNumber("ttftaP95Ms", summary.ThresholdProfile.TtftaP95Ms);
+            writer.WriteEndObject();
             writer.WriteEndObject();
 
             writer.WriteStartObject("verdict");
-            foreach (var pair in summary.Verdict)
+            foreach (var key in MetricKeys)
             {
-                writer.WriteString(pair.Key, pair.Value);
+                writer.WriteString(key, summary.Verdict[key]);
             }
 
             writer.WriteEndObject();
@@ -489,22 +554,31 @@ public static class SessionLatencyExport
 
     private static TtftaSummary SummarizeTtfta(IReadOnlyList<SegmentTiming> completed)
     {
-        // 首个真正出声的段：有首帧送入设备打点的第一段（首段被丢弃时依次后移，契约 §2.1 说明 3）。
+        // 首个真正出声的段：有首帧送入设备打点的第一段（首段被丢弃时依次后移）。
         var first = completed.FirstOrDefault(timing => timing.FirstPlaybackFrameSubmittedAtMs.HasValue);
         return first is null
             ? new TtftaSummary(0, null, null)
             : new TtftaSummary(1, first.FirstPlaybackFrameSubmittedAtMs!.Value - first.PcmStartMs, first.SegmentId);
     }
 
-    private static LatencyMetricSummary SummarizeMetric(IReadOnlyList<int> values, bool countOver4s)
+    private static LatencyMetricSummary SummarizeMetric(
+        IReadOnlyList<SegmentTiming> completed,
+        Func<SegmentTiming, int?> selector,
+        bool countOver4s)
     {
+        var values = completed
+            .Select(selector)
+            .Where(value => value.HasValue)
+            .Select(value => value!.Value)
+            .ToList();
+
         if (values.Count == 0)
         {
             return new LatencyMetricSummary(0, null, null, null, null, 0);
         }
 
         var sorted = values.OrderBy(value => value).ToArray();
-        // 样本不足 30 段不报分位（只报 n 与全部样本值，样本值在逐段记录里）。
+        // 样本不足 30 段不报分位（只报 n 与 min/max，全部样本值在逐段记录里）。
         var percentiles = values.Count < DescriptiveSampleCount
             ? (P50: (int?)null, P95: (int?)null)
             : (P50: (int?)TextMetrics.Percentile(values.Select(value => (double)value).ToArray(), 50),
@@ -518,18 +592,34 @@ public static class SessionLatencyExport
             countOver4s ? values.Count(value => value > 4000) : 0);
     }
 
-    private static LatencyStageSummary SummarizeStage(IReadOnlyList<int> values)
+    private static LatencyStageSummary SummarizeStage(
+        IReadOnlyList<SegmentTiming> completed,
+        Func<SegmentTiming, int?> selector)
     {
+        var values = completed
+            .Select(selector)
+            .Where(value => value.HasValue)
+            .Select(value => value!.Value)
+            .ToList();
+
+        if (values.Count == 0)
+        {
+            return new LatencyStageSummary(0, null, null, null, null);
+        }
+
+        var sorted = values.OrderBy(value => value).ToArray();
         if (values.Count < DescriptiveSampleCount)
         {
-            return new LatencyStageSummary(values.Count, null, null);
+            return new LatencyStageSummary(values.Count, null, null, sorted[0], sorted[^1]);
         }
 
         var samples = values.Select(value => (double)value).ToArray();
         return new LatencyStageSummary(
             values.Count,
             (int)TextMetrics.Percentile(samples, 50),
-            (int)TextMetrics.Percentile(samples, 95));
+            (int)TextMetrics.Percentile(samples, 95),
+            sorted[0],
+            sorted[^1]);
     }
 
     private static string DescribeSufficiency(int n) => n switch
@@ -540,24 +630,48 @@ public static class SessionLatencyExport
     };
 
     /// <summary>
-    /// 三态判定：样本不足只写 <c>insufficient-samples</c>（不得写成达标或未达标）；
-    /// 裁定未给门槛时为 <c>not-adjudicated</c>；否则按 P50 与 P95 双达标判 pass/fail。
+    /// 判定顺序（E-3，先命中先返回）：① 无门槛 → <c>not-adjudicated</c>（无论 n）；
+    /// ② 有门槛但样本不足 → <c>insufficient-samples</c>；③ 达标比较 → <c>pass</c>/<c>fail</c>。
     /// </summary>
-    private static string Judge(int n, int? p50Ms, int? p95Ms, int? thresholdP50Ms, int? thresholdP95Ms)
+    private static string Judge(
+        string key,
+        int n,
+        int? p50Ms,
+        int? p95Ms,
+        LatencyThresholdProfile profile,
+        bool sessionLevel)
     {
-        if (n < DescriptiveSampleCount)
-        {
-            return VerdictInsufficientSamples;
-        }
-
-        if (thresholdP50Ms is null || thresholdP95Ms is null || p50Ms is null || p95Ms is null)
+        if (profile.ThresholdFor(key) is not { } threshold)
         {
             return VerdictNotAdjudicated;
         }
 
-        return p50Ms <= thresholdP50Ms && p95Ms <= thresholdP95Ms ? VerdictPass : VerdictFail;
+        var minimum = sessionLevel ? AcceptanceSampleCount : DescriptiveSampleCount;
+        if (n < minimum || p50Ms is null || p95Ms is null)
+        {
+            return VerdictInsufficientSamples;
+        }
+
+        return p50Ms <= threshold.P50Ms && p95Ms <= threshold.P95Ms ? VerdictPass : VerdictFail;
     }
 
+    /// <summary>会话级 TTFTA：每会话 1 个样本，只有累计 ≥100 会话才可能 pass/fail（单文件恒 insufficient）。</summary>
+    private static string JudgeTtfta(TtftaSummary ttfta, LatencyThresholdProfile profile)
+    {
+        if (profile.ThresholdFor(KeyTtfta) is not { } threshold)
+        {
+            return VerdictNotAdjudicated;
+        }
+
+        if (ttfta.N < AcceptanceSampleCount || ttfta.Ms is not { } ms)
+        {
+            return VerdictInsufficientSamples;
+        }
+
+        return ms <= threshold.P50Ms && ms <= threshold.P95Ms ? VerdictPass : VerdictFail;
+    }
+
+    /// <summary>段的派生键必须全部出现（E-2）：段级 over4s 是 bool?，缺失写 null。</summary>
     private static void WriteMetric(Utf8JsonWriter writer, string name, LatencyMetricSummary metric)
     {
         writer.WriteStartObject(name);
@@ -570,12 +684,23 @@ public static class SessionLatencyExport
         writer.WriteEndObject();
     }
 
+    private static void WriteTtfta(Utf8JsonWriter writer, TtftaSummary ttfta)
+    {
+        writer.WriteStartObject(KeyTtfta);
+        writer.WriteNumber("n", ttfta.N);
+        WriteNullableNumber(writer, "ms", ttfta.Ms);
+        WriteNullableString(writer, "segmentId", ttfta.SegmentId);
+        writer.WriteEndObject();
+    }
+
     private static void WriteStage(Utf8JsonWriter writer, string name, LatencyStageSummary stage)
     {
         writer.WriteStartObject(name);
         writer.WriteNumber("n", stage.N);
-        WriteNullableNumber(writer, "p50", stage.P50Ms);
-        WriteNullableNumber(writer, "p95", stage.P95Ms);
+        WriteNullableNumber(writer, "p50ms", stage.P50Ms);
+        WriteNullableNumber(writer, "p95ms", stage.P95Ms);
+        WriteNullableNumber(writer, "minMs", stage.MinMs);
+        WriteNullableNumber(writer, "maxMs", stage.MaxMs);
         writer.WriteEndObject();
     }
 
@@ -584,6 +709,18 @@ public static class SessionLatencyExport
         if (value is { } number)
         {
             writer.WriteNumber(name, number);
+        }
+        else
+        {
+            writer.WriteNull(name);
+        }
+    }
+
+    private static void WriteNullableBoolean(Utf8JsonWriter writer, string name, bool? value)
+    {
+        if (value is { } flag)
+        {
+            writer.WriteBoolean(name, flag);
         }
         else
         {
@@ -621,6 +758,14 @@ public static class SessionLatencyExport
 
         return Encoding.UTF8.GetString(buffer.ToArray());
     }
+
+    /// <summary>E-5：ducking 只允许 off/duck/mute，导出的是校验回退后的生效值。</summary>
+    private static string NormalizeDucking(string? ducking) => ducking?.Trim().ToLowerInvariant() switch
+    {
+        "duck" => "duck",
+        "mute" => "mute",
+        _ => "off",
+    };
 
     private static string DefaultAppVersion()
     {

@@ -1213,7 +1213,8 @@ public partial class MainWindowViewModel : ObservableObject
                 "records");
             Directory.CreateDirectory(directory);
 
-            var path = Path.Combine(directory, $"session-{_sessionStartedAt:yyyyMMdd-HHmmss}.tsv");
+            // 文件名主干由会话标识派生（E-1 R-1）：TSV 与 JSONL 同主干，导出时保持同一文件名（R-4）。
+            var path = Path.Combine(directory, SessionLatencyExport.TsvFileNameFor(snapshot.SessionId));
             var metadata = new SessionRecordMetadata(
                 _sessionStartedAt,
                 snapshot.InputSource,
@@ -1226,7 +1227,7 @@ public partial class MainWindowViewModel : ObservableObject
                 utf8NoBom);
 
             // FR-702：同样的段打点再写一份 JSONL（session / segment / summary），供口径取证与独立复算。
-            var latencyPath = Path.Combine(directory, SessionLatencyExport.FileNameFor(_sessionStartedAt));
+            var latencyPath = Path.Combine(directory, SessionLatencyExport.FileNameFor(snapshot.SessionId));
             var latencyMetadata = SessionLatencyExport.CreateMetadata(
                 _sessionConfiguration ?? _configuration,
                 snapshot.SessionId,
@@ -1248,7 +1249,7 @@ public partial class MainWindowViewModel : ObservableObject
             SettingsHint = $"会话记录已保存：{RecordFileName}";
             return path;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
             SetAlert($"会话记录保存失败：{ex.Message}");
             return null;
@@ -1269,9 +1270,10 @@ public partial class MainWindowViewModel : ObservableObject
 
             if (_lastLatencyRecordPath is { } latencySource && File.Exists(latencySource))
             {
+                // E-1 R-4：JSONL 与记录同目录、保持原名（不追加序号/时间戳），否则 R-2 的 stem 配对会失效。
                 var latencyDestination = Path.Combine(
                     Path.GetDirectoryName(destination) ?? string.Empty,
-                    Path.GetFileNameWithoutExtension(destination) + ".latency.jsonl");
+                    Path.GetFileName(latencySource));
                 File.Copy(latencySource, latencyDestination, overwrite: true);
             }
 
