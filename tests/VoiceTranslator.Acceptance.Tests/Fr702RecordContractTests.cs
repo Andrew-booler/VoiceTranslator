@@ -5,8 +5,9 @@ using VoiceTranslator.Acceptance.Tests.Infrastructure;
 namespace VoiceTranslator.Acceptance.Tests;
 
 /// <summary>
-/// FR-702 记录结构验收（契约 §4.2/§4.3/§4.4）：F702-2、F702-3、F702-4、F702-10。
-/// 期望全部来自契约，不读 SessionLatencyExport 实现。
+/// FR-702 记录结构验收（契约 §4.3/§4.4 + §10 E-1/E-2/E-5/E-8/E-9/E-10）：
+/// F702-2、F702-3、F702-4、F702-10 的追加判定。
+/// 期望全部来自契约；被验收对象是 JSONL 产物，不读导出实现。
 /// </summary>
 public sealed class Fr702RecordContractTests
 {
@@ -26,12 +27,97 @@ public sealed class Fr702RecordContractTests
         Assert.Equal("capture-start", session["clockOrigin"]!.GetValue<string>());
         Assert.NotNull(session["sessionId"]);
         Assert.NotNull(session["config"]);
-        Assert.Equal("summary", records[^1]["type"]!.GetValue<string>());
 
-        var ids = records[1..^1]
-            .Select(record => record["segmentId"]!.GetValue<string>())
-            .ToArray();
+        var summary = records[^1];
+        Assert.Equal("summary", summary["type"]!.GetValue<string>());
+        var metricKeys = summary["metrics"]!.AsObject().Select(pair => pair.Key).OrderBy(key => key).ToArray();
+        Assert.Equal(
+            new[] { "asrFinalize", "cf", "mt", "playStart", "sl", "tl", "ttfta", "ttsFirstPacket" },
+            metricKeys);
+
+        var ids = records[1..^1].Select(record => record["segmentId"]!.GetValue<string>()).ToArray();
         Assert.Equal(ids.OrderBy(id => int.Parse(id.Split('-')[1])).ToArray(), ids);
+    }
+
+    [Fact]
+    [Trait("contract", "E-10")]
+    public void E10_summary_使用_metrics_八键与七键覆盖率()
+    {
+        var summary = ContractFixtures.Records(ContractFixtures.Read(ContractFixtures.Playback))[^1];
+        Assert.Equal(8, summary["metrics"]!.AsObject().Count);
+        Assert.Equal(7, summary["sampleCoverage"]!.AsObject().Count);
+        Assert.Equal(8, summary["sufficiency"]!.AsObject().Count);
+        Assert.Equal(8, summary["verdict"]!.AsObject().Count);
+        Assert.Equal(8, summary["thresholdProfile"]!["metrics"]!.AsObject().Count);
+        Assert.Equal("D-19-v1", summary["thresholdProfile"]!["id"]!.GetValue<string>());
+
+        // E-10 迁移：旧键不得与 metrics 并存。
+        foreach (var legacy in new[] { "slEst", "commitToFirstFrame", "tlEst", "stages", "ttfta" })
+        {
+            Assert.Null(summary[legacy]);
+        }
+    }
+
+    [Fact]
+    [Trait("contract", "E-10")]
+    public void E10_出现旧键_slEst_时判违规()
+    {
+        using var workspace = new TempWorkspace();
+        var mutated = ContractFixtures.ReplaceFirst(
+            ContractFixtures.Read(ContractFixtures.Playback), "\"metrics\":{", "\"slEst\":{\"n\":3},\"metrics\":{");
+        var path = workspace.Write(ContractFixtures.Playback, mutated);
+
+        JsonlRunner.Run(path).AssertViolation("E-MIGRATION", "E-10：只允许 metrics 八键结构，不得两套并存");
+    }
+
+    [Fact]
+    [Trait("contract", "E-10")]
+    public void E10_thresholdProfile_使用旧扁平键时判违规()
+    {
+        using var workspace = new TempWorkspace();
+        var mutated = ContractFixtures.ReplaceFirst(
+            ContractFixtures.Read(ContractFixtures.Playback),
+            "\"metrics\":{\"sl\":{\"p50ms\":1500",
+            "\"slP50Ms\":1500,\"metrics\":{\"sl\":{\"p50ms\":1500");
+        var path = workspace.Write(ContractFixtures.Playback, mutated);
+
+        JsonlRunner.Run(path).AssertViolation(
+            "E-MIGRATION", "E-10：thresholdProfile 只允许 id + metrics，旧扁平键 slP50Ms 不得保留");
+    }
+
+    [Fact]
+    [Trait("contract", "E-1")]
+    public void E1_文件名不是_sessionId_去_pid_的_stem_时判违规()
+    {
+        using var workspace = new TempWorkspace();
+        var path = workspace.Write(
+            "session-20261229-101501.latency.jsonl", ContractFixtures.Read(ContractFixtures.Playback));
+
+        JsonlRunner.Run(path).AssertViolation("E-FILENAME", "E-1 R-1：文件名必须由 sessionId 去末尾 -<pid> 派生");
+    }
+
+    [Fact]
+    [Trait("contract", "E-1")]
+    public void E1_sessionId_末尾不是纯数字_pid_时判违规()
+    {
+        using var workspace = new TempWorkspace();
+        var mutated = ContractFixtures.ReplaceFirst(
+            ContractFixtures.Read(ContractFixtures.Playback), "-4242", "-42x2");
+        var path = workspace.Write(ContractFixtures.Playback, mutated);
+
+        JsonlRunner.Run(path).AssertViolation("E-SESSION-ID", "E-1 R-2：sessionId 后缀必须是纯数字 pid");
+    }
+
+    [Fact]
+    [Trait("contract", "E-2")]
+    public void E2_缺少派生字段时判违规()
+    {
+        using var workspace = new TempWorkspace();
+        var mutated = ContractFixtures.ReplaceFirst(
+            ContractFixtures.Read(ContractFixtures.Playback), "\"playStartMs\":10,", string.Empty);
+        var path = workspace.Write(ContractFixtures.Playback, mutated);
+
+        JsonlRunner.Run(path).AssertViolation("E-FIELD", "E-2：9 个派生字段是必出键（值可为 null，但不能缺键）");
     }
 
     [Fact]
@@ -85,6 +171,7 @@ public sealed class Fr702RecordContractTests
         Assert.Null(dropped["firstPlaybackFrameSubmittedAtMs"]);
         Assert.Null(dropped["translationStartedAtMs"]);
         Assert.Null(dropped["slEstMs"]);
+        Assert.Null(dropped["over4s"]); // E-2：slEstMs 为 null 时 over4s 必须是 null，不用 false 冒充
         Assert.False(dropped["forcedTruncation"]!.GetValue<bool>());
     }
 
@@ -119,7 +206,7 @@ public sealed class Fr702RecordContractTests
 
     [Fact]
     [Trait("contract", "F702-4")]
-    public void F702_4_不播报会话不产生_SL_样本但保留_TL_est()
+    public void F702_4_不播报会话不产生_SL_样本且测量值为_null()
     {
         var path = RepoPaths.TestData(ContractFixtures.NonPlayback);
         var result = JsonlRunner.Run(path);
@@ -130,14 +217,61 @@ public sealed class Fr702RecordContractTests
         Assert.Equal(2, metrics["tl"]!["n"]!.GetValue<int>());
         Assert.Equal(0, result.Report!["recomputed"]!["ttfta"]!["n"]!.GetValue<int>());
 
-        var records = ContractFixtures.Records(ContractFixtures.Read(ContractFixtures.NonPlayback));
-        var summary = records[^1];
-        Assert.Equal(0, summary["slEst"]!["n"]!.GetValue<int>());
+        var summary = ContractFixtures.Records(ContractFixtures.Read(ContractFixtures.NonPlayback))[^1];
+        var sl = summary["metrics"]!["sl"]!;
+        Assert.Equal(0, sl["n"]!.GetValue<int>());
+        Assert.Null(sl["p50ms"]);
+        Assert.Null(sl["p95ms"]);
+        Assert.Null(sl["minMs"]);
+        Assert.Null(sl["maxMs"]);
+        Assert.Equal(0, sl["over4s"]!.GetValue<int>()); // 计数在 n=0 时是 0
         Assert.Equal("insufficient", summary["sufficiency"]!["sl"]!.GetValue<string>());
         Assert.Equal("insufficient-samples", summary["verdict"]!["sl"]!.GetValue<string>());
         Assert.All(
-            records.Where(record => record["type"]!.GetValue<string>() == "segment"),
+            ContractFixtures.Records(ContractFixtures.Read(ContractFixtures.NonPlayback))
+                .Where(record => record["type"]!.GetValue<string>() == "segment"),
             segment => Assert.Null(segment["firstPlaybackFrameSubmittedAtMs"]));
+    }
+
+    [Fact]
+    [Trait("contract", "E-5")]
+    public void E5_ducking_不是三值字符串时判违规()
+    {
+        using var workspace = new TempWorkspace();
+        var mutated = ContractFixtures.ReplaceFirst(
+            ContractFixtures.Read(ContractFixtures.Playback), "\"ducking\":\"duck\"", "\"ducking\":\"lower\"");
+        var path = workspace.Write(ContractFixtures.Playback, mutated);
+
+        JsonlRunner.Run(path).AssertViolation("E-CONFIG", "E-5：ducking 只允许 off/duck/mute 三个字符串值");
+    }
+
+    [Fact]
+    [Trait("contract", "E-8")]
+    public void E8_五种_pcmEndBasis_均可校验通过()
+    {
+        var result = JsonlRunner.Run(RepoPaths.TestData(ContractFixtures.Basis));
+        result.AssertPass("E-8：五种 AudioOrigin→pcmEndBasis 映射都要能通过结构校验");
+
+        var bases = ContractFixtures.Records(ContractFixtures.Read(ContractFixtures.Basis))
+            .Where(record => record["type"]!.GetValue<string>() == "segment")
+            .Select(record => record["pcmEndBasis"]!.GetValue<string>())
+            .ToHashSet();
+        Assert.Equal(
+            new HashSet<string> { "server-sentence-end", "forced-truncation", "stop-flush", "split-share", "local-vad" },
+            bases);
+    }
+
+    [Fact]
+    [Trait("contract", "E-8")]
+    public void E8_forcedTruncation_与_pcmEndBasis_不变式冲突时判违规()
+    {
+        using var workspace = new TempWorkspace();
+        var mutated = ContractFixtures.ReplaceFirst(
+            ContractFixtures.Read(ContractFixtures.Playback), "\"forcedTruncation\":true", "\"forcedTruncation\":false");
+        var path = workspace.Write(ContractFixtures.Playback, mutated);
+
+        JsonlRunner.Run(path).AssertViolation(
+            "E-ORIGIN", "E-8：forcedTruncation == (AudioOrigin != LocalVad && != ServerSentenceEnd)");
     }
 
     [Fact]
@@ -157,11 +291,38 @@ public sealed class Fr702RecordContractTests
     }
 
     [Fact]
+    [Trait("contract", "E-9")]
+    public void E9_非回声段带_echoStrategy_时判违规()
+    {
+        using var workspace = new TempWorkspace();
+        var mutated = ContractFixtures.ReplaceFirst(
+            ContractFixtures.Read(ContractFixtures.Playback), "\"echoStrategy\":null", "\"echoStrategy\":\"PlaybackWindow\"");
+        var path = workspace.Write(ContractFixtures.Playback, mutated);
+
+        JsonlRunner.Run(path).AssertViolation(
+            "E-ECHO", "E-9：echoStrategy 仅 EchoSuppressed 丢弃时非空，其余恒 null");
+    }
+
+    [Fact]
+    [Trait("contract", "E-9")]
+    public void E9_EchoSuppressed_段缺_echoStrategy_时判违规()
+    {
+        using var workspace = new TempWorkspace();
+        var mutated = ContractFixtures.ReplaceFirst(
+            ContractFixtures.Read(ContractFixtures.Playback), "\"echoStrategy\":\"TextSimilarity\"", "\"echoStrategy\":null");
+        var path = workspace.Write(ContractFixtures.Playback, mutated);
+
+        JsonlRunner.Run(path).AssertViolation(
+            "E-ECHO", "E-9：EchoSuppressed 段必须带 PlaybackWindow/TextSimilarity");
+    }
+
+    [Fact]
     [Trait("contract", "F702-10")]
     public void F702_10_文件带_BOM_时判违规()
     {
         using var workspace = new TempWorkspace();
-        var path = workspace.Write(ContractFixtures.Playback, ContractFixtures.Read(ContractFixtures.Playback), bom: true);
+        var path = workspace.Write(
+            ContractFixtures.Playback, ContractFixtures.Read(ContractFixtures.Playback), bom: true);
 
         JsonlRunner.Run(path).AssertViolation("E-BOM", "契约 §4.4.5 要求 UTF-8 无 BOM");
     }

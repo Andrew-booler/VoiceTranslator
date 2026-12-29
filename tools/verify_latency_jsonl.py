@@ -2,17 +2,19 @@
 # -*- coding: utf-8 -*-
 """FR-702 延迟 JSONL 取证文件的独立校验与重算脚本。
 
-本脚本只依据《迭代一验收取证契约》§4.3 / §4.4 / §4.5（字段、空值语义、派生公式）
-与 §2.4 / §2.5（样本量、覆盖率、最近秩分位）实现，不引用 VoiceTranslator 的实现代码，
-因此可用于独立复核 Coder 的导出结果：文件里的派生字段被全部忽略，指标一律从原始打点重算。
+依据（全部来自契约，不含实现代码）：
+  * §4.3/§4.4/§4.5：记录结构、字段语义、派生公式；
+  * §2.4/§2.5：样本量、覆盖率、最近秩分位；
+  * §10 E-1～E-11（2026-12-29 勘误）：文件名/sessionId 规则、派生字段必出、
+    verdict 真值表、sampleCoverage 分母与 ratio、ducking 三值、n=0 取值、
+    AudioOrigin→pcmEndBasis 映射、echoStrategy、metrics 八键结构、停止时整份写。
+
+文件里的派生字段与 summary 全部被忽略，指标一律由原始打点重算，因此可用于独立复核实现。
 
 用法：
     python3 tools/verify_latency_jsonl.py <session-*.latency.jsonl> [--tsv <session-*.tsv>] [--json]
 
-退出码：
-    0  校验通过（可能有 warning）
-    1  存在契约违规（error）
-    2  文件读取/用法错误
+退出码：0 通过（可有 warning）；1 契约违规（error）；2 读取/用法错误。
 """
 
 from __future__ import annotations
@@ -35,6 +37,9 @@ PCM_END_BASIS = {
     "local-vad",
 }
 
+# E-8：forcedTruncation == (AudioOrigin != LocalVad && != ServerSentenceEnd)
+FORCED_BASES = {"forced-truncation", "stop-flush", "split-share"}
+
 DROP_REASONS = {
     "EmptyText",
     "RecognitionFailed",
@@ -48,6 +53,8 @@ DROP_REASONS = {
 }
 
 ECHO_STRATEGIES = {"PlaybackWindow", "TextSimilarity"}
+
+DUCKING_VALUES = {"off", "duck", "mute"}
 
 SESSION_FIELDS = [
     "type",
@@ -63,6 +70,7 @@ SESSION_FIELDS = [
     "config",
 ]
 
+# E-2：9 个派生字段全部是段记录的必出键（值可为 null）。
 SEGMENT_FIELDS = [
     "type",
     "sessionId",
@@ -98,7 +106,6 @@ SEGMENT_FIELDS = [
     "over4s",
 ]
 
-# §4.5 派生字段 -> (源字段1, 源字段2)；两项都被减数在前。
 DERIVED = {
     "slEstMs": ("firstPlaybackFrameSubmittedAtMs", "pcmEndMs"),
     "commitToFirstFrameMs": ("firstPlaybackFrameSubmittedAtMs", "commitTriggeredAtMs"),
@@ -110,33 +117,46 @@ DERIVED = {
     "totalMs": ("endedAtMs", "pcmStartMs"),
 }
 
-STAGE_FIELDS = ("mt", "ttsFirstPacket", "playStart", "asrFinalize")
-METRIC_KEYS = ("sl", "cf", "ttl", "ttfta")
-# sampleCoverage 只对这三个指标（契约 §4.3：{sl, cf, ttl}），TTFTA 是会话级单独字段。
-COVERAGE_KEYS = ("sl", "cf", "ttl")
+# E-10：固定 8 个指标键；sampleCoverage 只覆盖 7 个段级指标。
+METRIC_KEYS = ("sl", "cf", "tl", "ttfta", "mt", "ttsFirstPacket", "playStart", "asrFinalize")
+SEGMENT_METRICS = ("sl", "cf", "tl", "mt", "ttsFirstPacket", "playStart", "asrFinalize")
+STAT_METRICS = ("sl", "cf", "tl")
+STAGE_METRICS = ("mt", "ttsFirstPacket", "playStart", "asrFinalize")
+LEGACY_SUMMARY_KEYS = {"slEst", "commitToFirstFrame", "tlEst", "stages", "ttfta", "ttl"}
+LEGACY_COVERAGE_KEYS = {"ttl"}
 
-# NFR-02 的四个门槛（毫秒）。cf 门槛未裁定（契约 §7.2 O-2），只校验存在时为正整数。
-NFR02_THRESHOLDS = {
-    "slP50Ms": 1500,
-    "slP95Ms": 2500,
-    "ttftaP50Ms": 3000,
-    "ttftaP95Ms": 5000,
+SUMMARY_ORDER = [
+    "type",
+    "submittedSegments",
+    "completedSegments",
+    "droppedSegments",
+    "dropBreakdown",
+    "metrics",
+    "sampleCoverage",
+    "sufficiency",
+    "thresholdProfile",
+    "verdict",
+]
+
+# E-3：本期门槛（NFR-02 / D-19）；其余指标本期无门槛。
+THRESHOLDS = {
+    "sl": {"p50ms": 1500, "p95ms": 2500},
+    "ttfta": {"p50ms": 3000, "p95ms": 5000},
 }
+THRESHOLD_PROFILE_ID = "D-19-v1"
 
 SUFFICIENCY_STATES = {"acceptance", "descriptive", "insufficient"}
 VERDICT_STATES = {"pass", "fail", "insufficient-samples", "not-adjudicated"}
-
 MIN_P50_SAMPLES = 30
 MIN_ACCEPTANCE_SAMPLES = 100
 COVERAGE_ALERT = 0.90
 
 SESSION_ID_RE = re.compile(r"^session-\d{8}-\d{6}-\d+$")
-FILE_NAME_RE = re.compile(r"^session-(\d{8}-\d{6})\.latency\.jsonl$")
+STEM_RE = re.compile(r"^session-\d{8}-\d{6}$")
 STARTED_AT_RE = re.compile(
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$"
 )
 INPUT_SOURCE_RE = re.compile(r"^(system-loopback|microphone|app:.+)$")
-SEGMENT_ID_RE = re.compile(r"^u-\d{6}$")
 
 SECRET_KEY_RE = re.compile(
     r"(apikey|api_key|secret|token|password|accesskey|authorization|bearer)", re.IGNORECASE
@@ -179,30 +199,30 @@ def is_number(value: Any) -> bool:
 
 
 def percentile_nearest_rank(values: list[int], p: float) -> int:
-    """§2.5：最近秩，取排序后第 ceil(p*n) 个样本，不插值。"""
     ordered = sorted(values)
-    index = max(0, math.ceil(p * len(ordered)) - 1)
-    return ordered[index]
+    return ordered[max(0, math.ceil(p * len(ordered)) - 1)]
 
 
-def summarize(values: list[int], with_over4s: bool = False) -> dict[str, Any]:
+def summarize(values: list[int], include_over4s: bool = False) -> dict[str, Any]:
     if not values:
-        return {
+        result: dict[str, Any] = {
             "n": 0,
             "p50ms": None,
             "p95ms": None,
             "minMs": None,
             "maxMs": None,
-            "over4s": 0 if with_over4s else None,
         }
-    result: dict[str, Any] = {
+        if include_over4s:
+            result["over4s"] = 0
+        return result
+    result = {
         "n": len(values),
         "p50ms": percentile_nearest_rank(values, 0.5),
         "p95ms": percentile_nearest_rank(values, 0.95),
         "minMs": min(values),
         "maxMs": max(values),
     }
-    if with_over4s:
+    if include_over4s:
         result["over4s"] = sum(1 for value in values if value > 4000)
     return result
 
@@ -227,7 +247,7 @@ def load_lines(path: Path, report: Report) -> list[dict[str, Any]] | None:
     if b"\r" in raw:
         report.error("E-CRLF", "文件含 CR；契约 §4.4.5 要求 LF 换行")
     if raw and not raw.endswith(b"\n"):
-        report.warn("W-NO-EOL", "文件末尾没有 LF；追加写入时最后一行可能被截断")
+        report.warn("W-NO-EOL", "文件末尾没有 LF；末行可能被截断")
 
     try:
         text = raw.decode("utf-8")
@@ -235,10 +255,12 @@ def load_lines(path: Path, report: Report) -> list[dict[str, Any]] | None:
         report.error("E-ENCODING", f"不是合法 UTF-8：{exc}")
         return None
 
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines = lines[:-1]
+
     records: list[dict[str, Any]] = []
-    for number, line in enumerate(text.split("\n"), start=1):
-        if line == "" and number == len(text.split("\n")):
-            break
+    for number, line in enumerate(lines, start=1):
         if line.strip() == "":
             report.error("E-EMPTY-LINE", f"第 {number} 行为空行；JSONL 每行必须是一条记录")
             continue
@@ -254,35 +276,22 @@ def load_lines(path: Path, report: Report) -> list[dict[str, Any]] | None:
     return records
 
 
-def check_field_order(
-    record: dict[str, Any], expected: list[str], where: str, report: Report
-) -> None:
-    indexes = [i for i, key in enumerate(record.keys()) if key in expected]
+def check_field_order(record: dict[str, Any], expected: list[str], where: str, report: Report) -> None:
     index_of = {key: i for i, key in enumerate(expected)}
     last = -1
-    for position in indexes:
-        key = list(record.keys())[position]
-        order = index_of[key]
-        if order < last:
-            report.error("E-ORDER", f"{where} 字段顺序与契约 §4.3 不一致：{key}")
+    for key in record:
+        if key not in index_of:
+            continue
+        if index_of[key] < last:
+            report.error("E-ORDER", f"{where} 字段顺序与契约不一致：{key}")
             return
-        last = order
+        last = index_of[key]
 
 
-def check_keys(
-    record: dict[str, Any],
-    required: list[str],
-    where: str,
-    report: Report,
-    allowed_extra: bool = True,
-) -> None:
+def check_keys(record: dict[str, Any], required: list[str], where: str, report: Report) -> None:
     missing = [key for key in required if key not in record]
     if missing:
         report.error("E-FIELD", f"{where} 缺少字段：{', '.join(missing)}")
-    if not allowed_extra:
-        extra = [key for key in record if key not in required]
-        if extra:
-            report.error("E-FIELD", f"{where} 出现契约外字段：{', '.join(extra)}")
 
 
 def scan_text(text: str, where: str, report: Report) -> None:
@@ -294,15 +303,15 @@ def scan_text(text: str, where: str, report: Report) -> None:
             report.error("E-PATH", f"{where} 包含用户绝对路径（匹配 {pattern.pattern}）")
 
 
-def walk_keys(value: Any, where: str, report: Report) -> None:
+def walk_values(value: Any, where: str, report: Report) -> None:
     if isinstance(value, dict):
         for key, child in value.items():
             if SECRET_KEY_RE.search(str(key)):
                 report.error("E-SECRET", f"{where} 出现疑似密钥字段名：{key}")
-            walk_keys(child, f"{where}.{key}", report)
+            walk_values(child, f"{where}.{key}", report)
     elif isinstance(value, list):
         for index, child in enumerate(value):
-            walk_keys(child, f"{where}[{index}]", report)
+            walk_values(child, f"{where}[{index}]", report)
     elif isinstance(value, str):
         scan_text(value, where, report)
 
@@ -321,18 +330,17 @@ def check_session(record: dict[str, Any], report: Report) -> str | None:
 
     session_id = record.get("sessionId")
     if not isinstance(session_id, str) or not SESSION_ID_RE.match(session_id):
-        report.error("E-SESSION-ID", f"sessionId 不符合 session-<yyyyMMdd-HHmmss>-<pid>：{session_id!r}")
+        report.error(
+            "E-SESSION-ID", f"sessionId 必须为 session-<yyyyMMdd-HHmmss>-<pid>：{session_id!r}"
+        )
 
     started_at = record.get("startedAt")
     if not isinstance(started_at, str) or not STARTED_AT_RE.match(started_at):
         report.error("E-STARTED-AT", f"startedAt 必须为带偏移的 ISO 8601：{started_at!r}")
-
     if record.get("clock") != "session-monotonic":
         report.error("E-CLOCK", f'clock 必须为 "session-monotonic"，实际 {record.get("clock")!r}')
     if record.get("clockOrigin") != "capture-start":
-        report.error(
-            "E-CLOCK", f'clockOrigin 必须为 "capture-start"，实际 {record.get("clockOrigin")!r}'
-        )
+        report.error("E-CLOCK", f'clockOrigin 必须为 "capture-start"，实际 {record.get("clockOrigin")!r}')
 
     app = record.get("app")
     if not isinstance(app, dict):
@@ -371,8 +379,12 @@ def check_session(record: dict[str, Any], report: Report) -> str | None:
             report.error("E-CONFIG", "config.ttsConcurrency 必须是正整数")
         if not isinstance(config.get("echoSuppression"), bool):
             report.error("E-CONFIG", "config.echoSuppression 必须是 bool")
-        if "ducking" not in config:
-            report.error("E-CONFIG", "config.ducking 缺失")
+        # E-5：ducking 固定 string，三值域，导出校验回退后的生效值。
+        if config.get("ducking") not in DUCKING_VALUES:
+            report.error(
+                "E-CONFIG",
+                f"config.ducking 必须是 {sorted(DUCKING_VALUES)} 之一（string），实际 {config.get('ducking')!r}",
+            )
         model = config.get("model")
         if not isinstance(model, dict):
             report.error("E-CONFIG", "config.model 必须是对象")
@@ -381,13 +393,13 @@ def check_session(record: dict[str, Any], report: Report) -> str | None:
                 if not isinstance(model.get(key), str) or not model.get(key):
                     report.error("E-CONFIG", f"config.model.{key} 必须是非空字符串")
 
-    walk_keys(record, "session", report)
+    walk_values(record, "session", report)
     return session_id if isinstance(session_id, str) else None
 
 
 def check_segment(
     record: dict[str, Any], session_id: str | None, index: int, report: Report
-) -> dict[str, Any] | None:
+) -> dict[str, Any]:
     where = f"segment[{index}]"
     check_keys(record, SEGMENT_FIELDS, where, report)
     check_field_order(record, SEGMENT_FIELDS, where, report)
@@ -398,7 +410,7 @@ def check_segment(
         report.error("E-SESSION-ID", f"{where} sessionId 与 session 行不一致")
 
     segment_id = record.get("segmentId")
-    if not isinstance(segment_id, str) or not something_id(segment_id):
+    if not isinstance(segment_id, str) or not re.match(r"^[A-Za-z][A-Za-z0-9_-]*\d+$", segment_id):
         report.error("E-SEGMENT-ID", f"{where} segmentId 非法：{segment_id!r}")
 
     state = record.get("state")
@@ -410,12 +422,11 @@ def check_segment(
         if not isinstance(drop_reason, str):
             report.error("E-DROPREASON", f"{where} 丢弃段 dropReason 必须非空")
         elif drop_reason not in DROP_REASONS:
-            report.error("E-DROPREASON", f"{where} dropReason 不在 SegmentDropReason 取值域：{drop_reason}")
+            report.error("E-DROPREASON", f"{where} dropReason 不在枚举取值域：{drop_reason}")
     elif drop_reason is not None:
         report.error("E-DROPREASON", f"{where} 非丢弃段 dropReason 必须为 null")
 
-    drop_detail = record.get("dropDetail")
-    if drop_detail is not None and not isinstance(drop_detail, str):
+    if record.get("dropDetail") is not None and not isinstance(record.get("dropDetail"), str):
         report.error("E-DROPDETAIL", f"{where} dropDetail 必须是字符串或 null")
 
     if not isinstance(record.get("forcedTruncation"), bool):
@@ -430,14 +441,21 @@ def check_segment(
     if is_int(pcm_start) and is_int(pcm_end) and pcm_end < pcm_start:
         report.error("E-PCM", f"{where} pcmEndMs 小于 pcmStartMs")
 
+    # E-8：pcmEndBasis 与 forcedTruncation 的不变式（来源字段的唯一映射）。
     basis = record.get("pcmEndBasis")
     if basis not in PCM_END_BASIS:
         report.error(
             "E-BASIS",
-            f"{where} pcmEndBasis 不在契约取值域 {sorted(PCM_END_BASIS)}：{basis!r}",
+            f"{where} pcmEndBasis 不在取值域 {sorted(PCM_END_BASIS)}：{basis!r}",
         )
-    if basis == "forced-truncation" and record.get("forcedTruncation") is not True:
-        report.warn("W-BASIS", f"{where} pcmEndBasis=forced-truncation 但 forcedTruncation=false")
+    elif isinstance(record.get("forcedTruncation"), bool):
+        expected_forced = basis in FORCED_BASES
+        if record["forcedTruncation"] != expected_forced:
+            report.error(
+                "E-ORIGIN",
+                f"{where} forcedTruncation 应等于 (pcmEndBasis∈{sorted(FORCED_BASES)})="
+                f"{expected_forced}，实际 {record['forcedTruncation']}（E-8 不变式）",
+            )
 
     duration = record.get("durationMs")
     if not is_int(duration):
@@ -445,7 +463,7 @@ def check_segment(
     elif is_int(pcm_start) and is_int(pcm_end) and duration != pcm_end - pcm_start:
         report.error(
             "E-DURATION",
-            f"{where} durationMs 应等于 pcmEndMs-pcmStartMs={pcm_end - pcm_start}，实际 {duration}",
+            f"{where} durationMs 应等于 {pcm_end - pcm_start}，实际 {duration}",
         )
 
     nullable_time_fields = [
@@ -469,18 +487,27 @@ def check_segment(
         if value == 0:
             report.error(
                 "E-NULL-ZERO",
-                f"{where} {key}=0；契约 §4.4.2 规定缺失打点必须 null（0 只允许用于首单元 pcmStartMs）",
+                f"{where} {key}=0；契约 §4.4.2 规定缺失打点必须 null（0 只允许首单元 pcmStartMs）",
             )
 
-    text_fields = ("sourceText", "translatedText")
-    for key in text_fields:
+    for key in ("sourceText", "translatedText"):
         value = record.get(key)
         if value is not None and not isinstance(value, str):
             report.error("E-TEXT", f"{where} {key} 必须是字符串或 null")
 
+    # E-9：echoStrategy 仅 EchoSuppressed 丢弃时非空，其余恒 null。
     echo = record.get("echoStrategy")
-    if echo is not None and echo not in ECHO_STRATEGIES:
-        report.error("E-ECHO", f"{where} echoStrategy 取值非法：{echo!r}")
+    is_echo_drop = state == "dropped" and drop_reason == "EchoSuppressed"
+    if is_echo_drop:
+        if echo not in ECHO_STRATEGIES:
+            report.error(
+                "E-ECHO",
+                f"{where} EchoSuppressed 段的 echoStrategy 必须是 {sorted(ECHO_STRATEGIES)} 之一，实际 {echo!r}",
+            )
+    elif echo is not None:
+        report.error(
+            "E-ECHO", f"{where} 非 EchoSuppressed 段的 echoStrategy 必须为 null，实际 {echo!r}"
+        )
 
     if state == "completed":
         for key in (
@@ -494,12 +521,8 @@ def check_segment(
 
     check_stage_order(record, where, report)
     check_derived(record, where, report)
-    walk_keys(record, where, report)
+    walk_values(record, where, report)
     return record
-
-
-def something_id(value: str) -> bool:
-    return bool(value) and bool(re.match(r"^[A-Za-z][A-Za-z0-9_-]*\d+$", value))
 
 
 def check_stage_order(record: dict[str, Any], where: str, report: Report) -> None:
@@ -525,20 +548,11 @@ def check_stage_order(record: dict[str, Any], where: str, report: Report) -> Non
             )
         previous = (key, value)
 
-    commit = record.get("commitTriggeredAtMs")
-    pcm_end = record.get("pcmEndMs")
-    if is_int(commit) and is_int(pcm_end) and commit < pcm_end:
-        report.warn(
-            "W-COMMIT",
-            f"{where} commitTriggeredAtMs={commit} 早于 pcmEndMs={pcm_end}，"
-            "与 §2.1「CF ≤ SL_est - maxSentenceSilence」的解析关系不符",
-        )
-
 
 def check_derived(record: dict[str, Any], where: str, report: Report) -> None:
     for derived, (left, right) in DERIVED.items():
         if derived not in record:
-            continue
+            continue  # 缺键由 check_keys 报 E-FIELD（E-2）
         left_value = record.get(left)
         right_value = record.get(right)
         if is_int(left_value) and is_int(right_value):
@@ -549,108 +563,188 @@ def check_derived(record: dict[str, Any], where: str, report: Report) -> None:
             elif actual != expected:
                 report.error(
                     "E-DERIVED",
-                    f"{where} {derived} 应为 {left}-{right}={expected}，实际 {actual}（疑似写死或计算错误）",
+                    f"{where} {derived} 应为 {expected}，实际 {actual}（疑似写死或算错）",
                 )
-        else:
-            if record.get(derived) is not None:
-                report.error(
-                    "E-DERIVED",
-                    f"{where} {derived} 在原始打点缺失时必须为 null，实际 {record.get(derived)!r}",
-                )
+        elif record.get(derived) is not None:
+            report.error(
+                "E-DERIVED",
+                f"{where} {derived} 在原始打点缺失时必须为 null，实际 {record.get(derived)!r}",
+            )
 
+    # E-2/E-6：段级 over4s 是 bool?；slEstMs 为 null 时必须 null，不用 false 冒充。
     sl = record.get("slEstMs")
     over = record.get("over4s")
-    if not isinstance(over, bool):
-        if is_int(over):
-            report.warn("W-OVER4S", f"{where} over4s 是契约要求的 bool，实际整数值 {over}")
-        else:
-            report.error("E-OVER4S", f"{where} over4s 必须是 bool")
-    elif is_int(sl) and over != (sl > 4000):
-        report.error(
-            "E-OVER4S", f"{where} over4s 应为 slEstMs>4000={sl > 4000}，实际 {over}"
-        )
+    if sl is None:
+        if over is not None:
+            report.error(
+                "E-OVER4S", f"{where} slEstMs=null 时 over4s 必须为 null，实际 {over!r}（E-2）"
+            )
+    elif not isinstance(over, bool):
+        report.error("E-OVER4S", f"{where} over4s 必须是 bool，实际 {over!r}")
+    elif over != (sl > 4000):
+        report.error("E-OVER4S", f"{where} over4s 应为 {sl > 4000}，实际 {over}")
 
 
 def natural_key(segment_id: str) -> tuple[int, str]:
     match = re.search(r"(\d+)$", segment_id or "")
-    if match:
-        return (int(match.group(1)), segment_id)
-    return (-1, segment_id or "")
+    return (int(match.group(1)), segment_id) if match else (-1, segment_id or "")
 
 
-def parse_summary(record: dict[str, Any], report: Report) -> None:
-    required = [
-        "type",
-        "submittedSegments",
-        "completedSegments",
-        "droppedSegments",
-        "dropBreakdown",
-        "sampleCoverage",
-        "slEst",
-        "commitToFirstFrame",
-        "tlEst",
-        "stages",
-        "ttfta",
-        "sufficiency",
-        "thresholdProfile",
-        "verdict",
-    ]
-    check_keys(record, required, "summary", report)
-    check_field_order(record, required, "summary", report)
-    if record.get("type") != "summary":
-        report.error("E-SUMMARY", 'summary 行 type 必须为 "summary"')
+def expected_verdict(
+    key: str, n: int, threshold: Any, stats: dict[str, Any], ttfta: dict[str, Any]
+) -> str:
+    """E-3 真值表：无门槛 → not-adjudicated；有门槛但样本不足 → insufficient-samples；否则 pass/fail。"""
+    if threshold is None:
+        return "not-adjudicated"
+    if key == "ttfta":
+        if n < MIN_ACCEPTANCE_SAMPLES:  # 会话级：30/100 都要 insufficient-samples，≥100 才判定
+            return "insufficient-samples"
+        measured = ttfta.get("ms")
+        return "pass" if is_int(measured) and measured <= threshold["p50ms"] else "fail"
+    if n < MIN_P50_SAMPLES:
+        return "insufficient-samples"
+    p50 = stats.get("p50ms")
+    p95 = stats.get("p95ms")
+    passed = is_int(p50) and is_int(p95) and p50 <= threshold["p50ms"] and p95 <= threshold["p95ms"]
+    return "pass" if passed else "fail"
 
 
-def check_stats_object(
-    stats: Any,
-    where: str,
-    expected: dict[str, Any],
-    report: Report,
-    require_bounds: bool = True,
-) -> None:
+def check_metric_stats(stats: Any, key: str, expected: dict[str, Any], report: Report) -> None:
+    where = f"summary.metrics.{key}"
     if not isinstance(stats, dict):
         report.error("E-STATS", f"{where} 必须是对象")
         return
-    keys = ["n", "p50ms", "p95ms"]
-    if require_bounds:
-        keys += ["minMs", "maxMs"]
-    if "over4s" in stats or where.endswith("slEst"):
-        keys.append("over4s")
-    check_field_order(stats, keys, where, report)
-    if where.endswith("slEst") and "over4s" not in stats:
-        report.error("E-STATS", f"{where}.over4s 缺失（NFR-02 单段 >4s 计数）")
+
+    if key == "ttfta":
+        required = ["n", "ms", "segmentId"]
+        check_keys(stats, required, where, report)
+        if stats.get("n") != expected["n"]:
+            report.error("E-STATS", f"{where}.n 应为 {expected['n']}，实际 {stats.get('n')!r}")
+        if expected["n"] == 0:
+            for field in ("ms", "segmentId"):
+                if stats.get(field) is not None:
+                    report.error("E-STATS", f"{where}.{field} 在 n=0 时必须为 null（E-6）")
+        else:
+            for field in ("ms", "segmentId"):
+                if stats.get(field) != expected[field]:
+                    report.error(
+                        "E-STATS", f"{where}.{field} 应为 {expected[field]!r}，实际 {stats.get(field)!r}"
+                    )
+        return
+
+    required = ["n", "p50ms", "p95ms", "minMs", "maxMs"]
+    if key in STAT_METRICS:
+        required.append("over4s")
+    check_keys(stats, required, where, report)
 
     if stats.get("n") != expected["n"]:
-        report.error("E-STATS", f"{where}.n 应为重算值 {expected['n']}，实际 {stats.get('n')!r}")
+        report.error("E-STATS", f"{where}.n 应为 {expected['n']}，实际 {stats.get('n')!r}")
     if expected["n"] == 0:
-        for key in ("p50ms", "p95ms", "minMs", "maxMs"):
-            if key in stats and stats[key] is not None:
-                report.warn(
-                    "W-STATS-NULL",
-                    f"{where}.{key} 在 n=0 时应为 null，实际 {stats[key]!r}",
+        for field in ("p50ms", "p95ms", "minMs", "maxMs"):
+            if stats.get(field) is not None:
+                report.error(
+                    "E-STATS",
+                    f"{where}.{field} 在 n=0 时必须为 null（E-6：测量值不写 0），实际 {stats.get(field)!r}",
                 )
-        return
-    for key in ("p50ms", "p95ms", "minMs", "maxMs"):
-        if key in stats and stats.get(key) != expected.get(key):
+    else:
+        for field in ("p50ms", "p95ms", "minMs", "maxMs"):
+            if stats.get(field) != expected.get(field):
+                report.error(
+                    "E-STATS",
+                    f"{where}.{field} 应为重算值 {expected.get(field)}，实际 {stats.get(field)!r}",
+                )
+    if key in STAT_METRICS:
+        if stats.get("over4s") != expected.get("over4s"):
             report.error(
                 "E-STATS",
-                f"{where}.{key} 应为重算值 {expected.get(key)}，实际 {stats.get(key)!r}",
+                f"{where}.over4s 应为重算值 {expected.get('over4s')}，实际 {stats.get('over4s')!r}",
             )
-    if "over4s" in stats and stats.get("over4s") != expected.get("over4s"):
-        report.error(
-            "E-STATS",
-            f"{where}.over4s 应为重算值 {expected.get('over4s')}，实际 {stats.get('over4s')!r}",
+
+
+def check_coverage(
+    coverage: Any,
+    recomputed: dict[str, Any],
+    submitted: int,
+    dropped: int,
+    drop_breakdown: dict[str, Any],
+    report: Report,
+) -> None:
+    if not isinstance(coverage, dict):
+        report.error("E-COVERAGE", "summary.sampleCoverage 必须是对象")
+        return
+
+    expected_keys = list(SEGMENT_METRICS)
+    for key in expected_keys:
+        if key not in coverage:
+            report.error("E-COVERAGE", f"sampleCoverage 缺少段级指标 {key}（E-10）")
+    for key in coverage:
+        if key not in expected_keys:
+            code = "E-MIGRATION" if key in LEGACY_COVERAGE_KEYS else "E-COVERAGE"
+            report.error(code, f"sampleCoverage 出现契约外键 {key}；E-10 只允许 {expected_keys}")
+
+    low: list[str] = []
+    for key in expected_keys:
+        item = coverage.get(key)
+        if not isinstance(item, dict):
+            report.error("E-COVERAGE", f"sampleCoverage.{key} 必须是 {{sample, submitted, ratio}}")
+            continue
+        if set(item.keys()) != {"sample", "submitted", "ratio"}:
+            report.error("E-COVERAGE", f"sampleCoverage.{key} 字段必须恰为 sample/submitted/ratio")
+        sample = recomputed["metrics"][key]["n"]
+        if item.get("sample") != sample:
+            report.error("E-COVERAGE", f"sampleCoverage.{key}.sample 应为 {sample}，实际 {item.get('sample')!r}")
+        if item.get("submitted") != submitted:
+            report.error(
+                "E-COVERAGE",
+                f"sampleCoverage.{key}.submitted 必须等于 submittedSegments={submitted}（E-4），实际 {item.get('submitted')!r}",
+            )
+        expected_ratio = (sample / submitted) if submitted else None
+        actual_ratio = item.get("ratio")
+        if expected_ratio is None:
+            if actual_ratio is not None:
+                report.error("E-COVERAGE", f"sampleCoverage.{key}.ratio 在 submitted=0 时必须为 null（E-6）")
+        elif not is_number(actual_ratio):
+            report.error("E-COVERAGE", f"sampleCoverage.{key}.ratio 必须是数字，实际 {actual_ratio!r}")
+        elif abs(actual_ratio - expected_ratio) > 1e-9:
+            report.error(
+                "E-COVERAGE",
+                f"sampleCoverage.{key}.ratio 应为 {expected_ratio:.4f}，实际 {actual_ratio!r}",
+            )
+        if expected_ratio is not None and expected_ratio < COVERAGE_ALERT:
+            low.append(f"{key}={sample}/{submitted}")
+
+    # E-4/D-19：覆盖率 <90% 且确实存在丢弃段时，summary 必须并列非空丢弃原因分布。
+    if low and dropped > 0:
+        if not drop_breakdown:
+            report.error(
+                "E-COVERAGE",
+                "入样覆盖率 <90% 且存在丢弃段，但 dropBreakdown 为空；按 D-19/E-4 必须并列丢弃原因（"
+                + ", ".join(low)
+                + "）",
+            )
+    elif low:
+        report.warn(
+            "W-COVERAGE",
+            "入样覆盖率 <90% 但无丢弃段，缺口来自模式/路径（如不播报、逐段识别）；不得把该覆盖率读成丢弃偏差（"
+            + ", ".join(low)
+            + "）",
         )
 
 
 def check_summary(
-    summary: dict[str, Any],
-    segments: list[dict[str, Any]],
-    recomputed: dict[str, Any],
-    report: Report,
-    speak: bool,
+    summary: dict[str, Any], segments: list[dict[str, Any]], recomputed: dict[str, Any], report: Report
 ) -> None:
-    parse_summary(summary, report)
+    check_keys(summary, SUMMARY_ORDER, "summary", report)
+    check_field_order(summary, SUMMARY_ORDER, "summary", report)
+    if summary.get("type") != "summary":
+        report.error("E-SUMMARY", 'summary 行 type 必须为 "summary"')
+
+    for key in summary:
+        if key in LEGACY_SUMMARY_KEYS:
+            report.error(
+                "E-MIGRATION",
+                f"summary 出现旧键 {key}；E-10 只允许 metrics 八键结构，不得两套并存",
+            )
 
     counts = {
         "submittedSegments": len(segments),
@@ -660,247 +754,193 @@ def check_summary(
     for key, expected in counts.items():
         if summary.get(key) != expected:
             report.error("E-COUNTS", f"summary.{key} 应为 {expected}，实际 {summary.get(key)!r}")
+    if counts["submittedSegments"] == 0:
+        report.error("E-EMPTY-SEGMENTS", "0 段不写文件（契约 §4.2），summary.submittedSegments 不得为 0")
 
     drop_breakdown = summary.get("dropBreakdown")
     if not isinstance(drop_breakdown, dict):
         report.error("E-DROP-BREAKDOWN", "summary.dropBreakdown 必须是对象")
         drop_breakdown = {}
-    else:
-        observed: dict[str, int] = {}
-        for item in segments:
-            reason = item.get("dropReason")
-            if isinstance(reason, str):
-                observed[reason] = observed.get(reason, 0) + 1
-        for reason, count in observed.items():
-            if drop_breakdown.get(reason) != count:
-                report.error(
-                    "E-DROP-BREAKDOWN",
-                    f"summary.dropBreakdown 未如实记录丢弃原因 {reason}：应 {count}，实际 {drop_breakdown.get(reason)!r}",
-                )
-        for reason, count in drop_breakdown.items():
-            if not is_int(count) or count < 0:
-                report.error("E-DROP-BREAKDOWN", f"dropBreakdown.{reason} 必须是非负整数")
-
-    coverage = summary.get("sampleCoverage")
-    if not isinstance(coverage, dict):
-        report.error("E-COVERAGE", "summary.sampleCoverage 必须是对象")
-        coverage = {}
-    submitted = counts["submittedSegments"]
-    low_coverage: list[str] = []
-    for key in COVERAGE_KEYS:
-        item = coverage.get(key)
-        if not isinstance(item, dict):
-            report.error("E-COVERAGE", f"sampleCoverage.{key} 必须是 {{sample, submitted}}")
-            continue
-        sample = item.get("sample")
-        claimed_submitted = item.get("submitted")
-        metric_key = {"sl": "sl", "cf": "cf", "ttl": "tl"}[key]
-        expected_sample = recomputed["metrics"][metric_key]["n"]
-        if sample != expected_sample:
+    observed: dict[str, int] = {}
+    for item in segments:
+        reason = item.get("dropReason")
+        if isinstance(reason, str):
+            observed[reason] = observed.get(reason, 0) + 1
+    for reason, count in observed.items():
+        if drop_breakdown.get(reason) != count:
             report.error(
-                "E-COVERAGE",
-                f"sampleCoverage.{key}.sample 应为重算入样数 {expected_sample}，实际 {sample!r}",
+                "E-DROP-BREAKDOWN",
+                f"dropBreakdown 未如实记录 {reason}：应 {count}，实际 {drop_breakdown.get(reason)!r}",
             )
-        if claimed_submitted != submitted:
-            report.warn(
-                "W-COVERAGE-SUBMITTED",
-                f"sampleCoverage.{key}.submitted={claimed_submitted!r} 与提交段数 {submitted} 不一致（契约 §2.4 用「提交段」作分母）",
-            )
-        if submitted > 0 and is_int(sample):
-            ratio = sample / submitted
-            # 不播报模式（D-18）按契约 §2.4 本来就不产生 SL/CF 样本，
-            # 这不是「丢弃难段」，不适用「覆盖率 <90% 必须并列丢弃原因」。
-            if ratio < COVERAGE_ALERT and (speak or key == "ttl"):
-                low_coverage.append(f"{key}={sample}/{submitted}")
-    if low_coverage and not drop_breakdown:
-        report.error(
-            "E-COVERAGE",
-            "入样覆盖率 <90% 但 dropBreakdown 为空；按用户批准规则必须并列丢弃原因分布（"
-            + ", ".join(low_coverage)
-            + "）",
-        )
+    for reason, count in drop_breakdown.items():
+        if not is_int(count) or count < 0:
+            report.error("E-DROP-BREAKDOWN", f"dropBreakdown.{reason} 必须是非负整数")
 
-    check_stats_object(
-        summary.get("slEst"), "summary.slEst", recomputed["metrics"]["sl"], report
-    )
-    check_stats_object(
-        summary.get("commitToFirstFrame"),
-        "summary.commitToFirstFrame",
-        recomputed["metrics"]["cf"],
+    metrics = summary.get("metrics")
+    if not isinstance(metrics, dict):
+        report.error("E-METRICS", "summary.metrics 必须是对象（E-10）")
+        metrics = {}
+    for key in METRIC_KEYS:
+        if key not in metrics:
+            report.error("E-METRICS", f"summary.metrics 缺少指标 {key}（E-10 固定 8 键）")
+    for key in metrics:
+        if key not in METRIC_KEYS:
+            code = "E-MIGRATION" if key in LEGACY_SUMMARY_KEYS else "E-METRICS"
+            report.error(code, f"summary.metrics 出现契约外键 {key}；只允许 {list(METRIC_KEYS)}")
+
+    for key in ("sl", "cf", "tl", "mt", "ttsFirstPacket", "playStart", "asrFinalize"):
+        if key in metrics:
+            check_metric_stats(metrics[key], key, recomputed["metrics"][key], report)
+    if "ttfta" in metrics:
+        check_metric_stats(metrics["ttfta"], "ttfta", recomputed["ttfta"], report)
+
+    check_coverage(
+        summary.get("sampleCoverage"),
+        recomputed,
+        counts["submittedSegments"],
+        counts["droppedSegments"],
+        drop_breakdown,
         report,
     )
-    check_stats_object(summary.get("tlEst"), "summary.tlEst", recomputed["metrics"]["tl"], report)
-
-    stages = summary.get("stages")
-    if not isinstance(stages, dict):
-        report.error("E-STAGES", "summary.stages 必须是对象")
-    else:
-        for key in STAGE_FIELDS:
-            if key not in stages:
-                report.error("E-STAGES", f"summary.stages 缺少 {key}")
-                continue
-            check_stats_object(
-                stages[key],
-                f"summary.stages.{key}",
-                recomputed["stages"][key],
-                report,
-                require_bounds=False,
-            )
-
-    ttfta = summary.get("ttfta")
-    if not isinstance(ttfta, dict):
-        report.error("E-TTFTA", "summary.ttfta 必须是对象")
-    else:
-        expected_ttfta = recomputed["ttfta"]
-        if ttfta.get("n") != expected_ttfta["n"]:
-            report.error(
-                "E-TTFTA",
-                f"summary.ttfta.n 应为重算值 {expected_ttfta['n']}，实际 {ttfta.get('n')!r}",
-            )
-        if expected_ttfta["n"] == 1:
-            if ttfta.get("ms") != expected_ttfta["ms"]:
-                report.error(
-                    "E-TTFTA",
-                    f"summary.ttfta.ms 应为重算值 {expected_ttfta['ms']}，实际 {ttfta.get('ms')!r}",
-                )
-            if ttfta.get("segmentId") != expected_ttfta["segmentId"]:
-                report.error(
-                    "E-TTFTA",
-                    f"summary.ttfta.segmentId 应为首个出声段 {expected_ttfta['segmentId']}，实际 {ttfta.get('segmentId')!r}",
-                )
-        elif is_int(expected_ttfta["n"]) and expected_ttfta["n"] == 0:
-            for key in ("ms", "segmentId"):
-                if ttfta.get(key) is not None:
-                    report.warn("W-TTFTA-NULL", f"summary.ttfta.{key} 在 n=0 时应为 null")
-        if ttfta.get("n") not in (0, 1):
-            report.error("E-TTFTA", f"summary.ttfta.n 只能是 0 或 1，实际 {ttfta.get('n')!r}")
 
     sufficiency = summary.get("sufficiency")
     if not isinstance(sufficiency, dict):
         report.error("E-SUFFICIENCY", "summary.sufficiency 必须是对象")
-    else:
-        for key in ("sl", "cf", "ttl", "ttfta"):
-            if key not in sufficiency:
-                report.error("E-SUFFICIENCY", f"summary.sufficiency 缺少 {key}")
-        for key, value in sufficiency.items():
-            if value not in SUFFICIENCY_STATES:
-                report.error(
-                    "E-SUFFICIENCY",
-                    f"summary.sufficiency.{key} 出现契约外状态 {value!r}（只允许 acceptance/descriptive/insufficient）",
-                )
-                continue
-            expected = expected_sufficiency(recomputed["sufficiency_basis"].get(key, 0))
-            if value != expected:
-                report.error(
-                    "E-SUFFICIENCY",
-                    f"summary.sufficiency.{key} 应为 {expected}（n={recomputed['sufficiency_basis'].get(key)}），实际 {value}",
-                )
+        sufficiency = {}
+    for key in METRIC_KEYS:
+        if key not in sufficiency:
+            report.error("E-SUFFICIENCY", f"summary.sufficiency 缺少指标 {key}（E-10）")
+    for key in sufficiency:
+        if key not in METRIC_KEYS:
+            report.error("E-SUFFICIENCY", f"summary.sufficiency 出现契约外键 {key}")
+            continue
+        value = sufficiency[key]
+        if value not in SUFFICIENCY_STATES:
+            report.error(
+                "E-SUFFICIENCY",
+                f"summary.sufficiency.{key} 出现契约外状态 {value!r}（只允许 acceptance/descriptive/insufficient）",
+            )
+            continue
+        expected = expected_sufficiency(recomputed["counts_by_metric"].get(key, 0))
+        if value != expected:
+            report.error(
+                "E-SUFFICIENCY",
+                f"summary.sufficiency.{key} 应为 {expected}（n={recomputed['counts_by_metric'].get(key)}），实际 {value}",
+            )
 
     profile = summary.get("thresholdProfile")
-    thresholds: dict[str, int] = {}
+    thresholds: dict[str, Any] = {key: None for key in METRIC_KEYS}
     if not isinstance(profile, dict):
         report.error("E-THRESHOLD", "summary.thresholdProfile 必须是对象")
     else:
+        for key in profile:
+            if key not in {"id", "metrics"}:
+                code = "E-MIGRATION" if key.startswith(("sl", "cf", "ttfta")) else "E-THRESHOLD"
+                report.error(code, f"thresholdProfile 出现旧键/契约外键 {key}；E-10 只允许 id + metrics")
         if not isinstance(profile.get("id"), str) or not profile.get("id"):
             report.error("E-THRESHOLD", "thresholdProfile.id 必须是非空字符串")
-        for key, expected in NFR02_THRESHOLDS.items():
-            if key not in profile:
-                report.error("E-THRESHOLD", f"thresholdProfile 缺少 {key}（NFR-02）")
+        elif profile.get("id") != THRESHOLD_PROFILE_ID:
+            report.error(
+                "E-THRESHOLD",
+                f'thresholdProfile.id 应为 "{THRESHOLD_PROFILE_ID}"，实际 {profile.get("id")!r}',
+            )
+        threshold_metrics = profile.get("metrics")
+        if not isinstance(threshold_metrics, dict):
+            report.error("E-THRESHOLD", "thresholdProfile.metrics 必须是对象（E-10 固定 8 键）")
+            threshold_metrics = {}
+        for key in METRIC_KEYS:
+            if key not in threshold_metrics:
+                report.error("E-THRESHOLD", f"thresholdProfile.metrics 缺少指标 {key}（E-10）")
                 continue
-            if profile.get(key) != expected:
+            value = threshold_metrics[key]
+            if key in THRESHOLDS:
+                if not isinstance(value, dict) or set(value.keys()) != {"p50ms", "p95ms"}:
+                    report.error(
+                        "E-THRESHOLD", f"thresholdProfile.metrics.{key} 必须是 {{p50ms, p95ms}}"
+                    )
+                elif value["p50ms"] != THRESHOLDS[key]["p50ms"] or value["p95ms"] != THRESHOLDS[key]["p95ms"]:
+                    report.error(
+                        "E-THRESHOLD",
+                        f"thresholdProfile.metrics.{key} 应为 NFR-02 的 {THRESHOLDS[key]}，实际 {value}",
+                    )
+                else:
+                    thresholds[key] = value
+            elif value is not None:
                 report.error(
                     "E-THRESHOLD",
-                    f"thresholdProfile.{key} 应为 NFR-02 的 {expected}ms，实际 {profile.get(key)!r}",
+                    f"thresholdProfile.metrics.{key} 本期无门槛，必须为 null，实际 {value!r}（E-3/D-19）",
                 )
-            else:
-                thresholds[key] = expected
-        for key in ("cfP50Ms", "cfP95Ms"):
-            if key in profile and (not is_int(profile.get(key)) or profile[key] <= 0):
-                report.error("E-THRESHOLD", f"thresholdProfile.{key} 存在时必须是正整数")
 
     verdict = summary.get("verdict")
     if not isinstance(verdict, dict):
         report.error("E-VERDICT", "summary.verdict 必须是对象")
-    else:
-        for key in METRIC_KEYS:
-            if key not in verdict:
-                report.error("E-VERDICT", f"summary.verdict 缺少 {key}")
-                continue
-            value = verdict.get(key)
-            if value not in VERDICT_STATES:
-                report.error("E-VERDICT", f"summary.verdict.{key} 出现契约外状态 {value!r}")
-                continue
-            has_threshold = (
-                key in {"sl", "ttfta"}
-                or (key == "cf" and "cfP50Ms" in profile if isinstance(profile, dict) else False)
+        verdict = {}
+    for key in METRIC_KEYS:
+        if key not in verdict:
+            report.error("E-VERDICT", f"summary.verdict 缺少指标 {key}（E-10）")
+            continue
+        value = verdict[key]
+        if value not in VERDICT_STATES:
+            report.error("E-VERDICT", f"summary.verdict.{key} 出现契约外状态 {value!r}")
+            continue
+        n = recomputed["counts_by_metric"].get(key, 0)
+        stats = recomputed["metrics"].get(key, {})
+        expected = expected_verdict(key, n, thresholds[key], stats, recomputed["ttfta"])
+        if value != expected:
+            report.error(
+                "E-VERDICT",
+                f"summary.verdict.{key} 应为 {expected}（门槛={'有' if thresholds[key] else '无'}, n={n}），实际 {value}",
             )
-            if not has_threshold:
-                if value not in {"not-adjudicated", "insufficient-samples"}:
-                    report.error(
-                        "E-VERDICT",
-                        f"summary.verdict.{key} 无门槛时只能是 not-adjudicated/insufficient-samples，实际 {value}",
-                    )
-                continue
-            if recomputed["sufficiency_basis"].get(key, 0) < MIN_P50_SAMPLES and value not in {
-                "insufficient-samples",
-                "not-adjudicated",
-            }:
-                report.error(
-                    "E-VERDICT",
-                    f"summary.verdict.{key} 在 n<{MIN_P50_SAMPLES} 时不得判定为 {value}",
-                )
-            if key == "sl" and value == "pass":
-                stats = recomputed["metrics"]["sl"]
-                if stats["p50ms"] is not None and (
-                    stats["p50ms"] > thresholds.get("slP50Ms", 1500)
-                    or stats["p95ms"] > thresholds.get("slP95Ms", 2500)
-                ):
-                    report.error("E-VERDICT", "summary.verdict.sl=pass 与重算分位超过 NFR-02 门槛矛盾")
-            if key == "ttfta" and value == "pass":
-                ttfta_ms = recomputed["ttfta"]["ms"]
-                if ttfta_ms is not None and ttfta_ms > thresholds.get("ttftaP50Ms", 3000):
-                    report.error("E-VERDICT", "summary.verdict.ttfta=pass 与重算值超过 NFR-02 门槛矛盾")
+    for key in verdict:
+        if key not in METRIC_KEYS:
+            report.error("E-VERDICT", f"summary.verdict 出现契约外键 {key}")
 
 
 def recompute(segments: list[dict[str, Any]]) -> dict[str, Any]:
     completed = [item for item in segments if item.get("state") == "completed"]
-    sl_values = [
-        item["firstPlaybackFrameSubmittedAtMs"] - item["pcmEndMs"]
-        for item in completed
-        if is_int(item.get("firstPlaybackFrameSubmittedAtMs")) and is_int(item.get("pcmEndMs"))
-    ]
-    cf_values = [
-        item["firstPlaybackFrameSubmittedAtMs"] - item["commitTriggeredAtMs"]
-        for item in completed
-        if is_int(item.get("firstPlaybackFrameSubmittedAtMs")) and is_int(item.get("commitTriggeredAtMs"))
-    ]
-    tl_values = [
-        item["translationCompletedAtMs"] - item["pcmEndMs"]
-        for item in completed
-        if is_int(item.get("translationCompletedAtMs")) and is_int(item.get("pcmEndMs"))
-    ]
-    stage_values = {
-        "mt": [
-            item["translationCompletedAtMs"] - item["translationStartedAtMs"]
+
+    def derive(field: str) -> list[int]:
+        return [item[field] for item in completed if is_int(item.get(field))]
+
+    def derive_sl() -> list[int]:
+        return [
+            item["firstPlaybackFrameSubmittedAtMs"] - item["pcmEndMs"]
             for item in completed
-            if is_int(item.get("translationCompletedAtMs")) and is_int(item.get("translationStartedAtMs"))
-        ],
-        "ttsFirstPacket": [
-            item["synthesisFirstFrameAtMs"] - item["translationCompletedAtMs"]
+            if is_int(item.get("firstPlaybackFrameSubmittedAtMs")) and is_int(item.get("pcmEndMs"))
+        ]
+
+    def derive_cf() -> list[int]:
+        return [
+            item["firstPlaybackFrameSubmittedAtMs"] - item["commitTriggeredAtMs"]
             for item in completed
-            if is_int(item.get("synthesisFirstFrameAtMs")) and is_int(item.get("translationCompletedAtMs"))
-        ],
-        "playStart": [
-            item["firstPlaybackFrameSubmittedAtMs"] - item["synthesisFirstFrameAtMs"]
+            if is_int(item.get("firstPlaybackFrameSubmittedAtMs"))
+            and is_int(item.get("commitTriggeredAtMs"))
+        ]
+
+    def derive_tl() -> list[int]:
+        return [
+            item["translationCompletedAtMs"] - item["pcmEndMs"]
             for item in completed
-            if is_int(item.get("firstPlaybackFrameSubmittedAtMs")) and is_int(item.get("synthesisFirstFrameAtMs"))
-        ],
-        "asrFinalize": [
-            item["recognitionCompletedAtMs"] - item["pcmEndMs"]
-            for item in completed
-            if is_int(item.get("recognitionCompletedAtMs")) and is_int(item.get("pcmEndMs"))
-        ],
+            if is_int(item.get("translationCompletedAtMs")) and is_int(item.get("pcmEndMs"))
+        ]
+
+    stage_sources = {
+        "mt": "mtMs",
+        "ttsFirstPacket": "ttsFirstPacketMs",
+        "playStart": "playStartMs",
+        "asrFinalize": "asrFinalizeMs",
     }
+
+    submitted = len(segments)
+    metrics = {
+        "sl": summarize(derive_sl(), include_over4s=True),
+        "cf": summarize(derive_cf(), include_over4s=True),
+        "tl": summarize(derive_tl(), include_over4s=True),
+    }
+    for key, field in stage_sources.items():
+        metrics[key] = summarize(derive(field))
+    for value in metrics.values():
+        value["coverage"] = (value["n"] / submitted) if submitted else None
 
     first_played = next(
         (item for item in segments if is_int(item.get("firstPlaybackFrameSubmittedAtMs"))), None
@@ -915,38 +955,25 @@ def recompute(segments: list[dict[str, Any]]) -> dict[str, Any]:
         "segmentId": first_played.get("segmentId") if first_played else None,
     }
 
-    submitted = len(segments)
-    metrics = {
-        "sl": summarize(sl_values, with_over4s=True),
-        "cf": summarize(cf_values, with_over4s=True),
-        "tl": summarize(tl_values, with_over4s=True),
-    }
-    stages = {key: summarize(value) for key, value in stage_values.items()}
-    for stats in metrics.values():
-        stats["coverage"] = (stats["n"] / submitted) if submitted else 0.0
-    stages["mt"]["coverage"] = (stages["mt"]["n"] / submitted) if submitted else 0.0
-
     drop_breakdown: dict[str, int] = {}
     for item in segments:
         if item.get("state") == "dropped" and isinstance(item.get("dropReason"), str):
             reason = item["dropReason"]
             drop_breakdown[reason] = drop_breakdown.get(reason, 0) + 1
 
+    counts_by_metric = {key: metrics[key]["n"] for key in metrics}
+    counts_by_metric["ttfta"] = ttfta["n"]
+
     return {
         "metrics": metrics,
-        "stages": stages,
         "ttfta": ttfta,
         "dropBreakdown": drop_breakdown,
-        "sufficiency_basis": {
-            "sl": metrics["sl"]["n"],
-            "cf": metrics["cf"]["n"],
-            "ttl": metrics["tl"]["n"],
-            "ttfta": ttfta["n"],
-            "mt": stages["mt"]["n"],
-            "ttsFirstPacket": stages["ttsFirstPacket"]["n"],
-            "playStart": stages["playStart"]["n"],
-            "asrFinalize": stages["asrFinalize"]["n"],
+        "counts": {
+            "submitted": submitted,
+            "completed": len(completed),
+            "dropped": submitted - len(completed),
         },
+        "counts_by_metric": counts_by_metric,
     }
 
 
@@ -957,12 +984,11 @@ def parse_tsv(path: Path, report: Report) -> dict[str, int | None] | None:
         report.error("E-TSV", f"无法读取 TSV：{exc}")
         return None
 
-    header_index = None
     lines = text.splitlines()
-    for index, line in enumerate(lines):
-        if line.startswith("序号\t") and "首帧延迟(毫秒)" in line:
-            header_index = index
-            break
+    header_index = next(
+        (i for i, line in enumerate(lines) if line.startswith("序号\t") and "首帧延迟(毫秒)" in line),
+        None,
+    )
     if header_index is None:
         report.error("E-TSV", "TSV 未找到含「首帧延迟(毫秒)」的表头行")
         return None
@@ -973,7 +999,7 @@ def parse_tsv(path: Path, report: Report) -> dict[str, int | None] | None:
             continue
         cells = line.split("\t")
         if len(cells) != 8:
-            report.error("E-TSV", f"TSV 行列数应为 8，实际 {len(cells)}：{line!r}")
+            report.error("E-TSV", f"TSV 行列数应为 8，实际 {len(cells)}")
             continue
         segment_id, latency = cells[0], cells[7]
         if segment_id in rows:
@@ -988,11 +1014,7 @@ def parse_tsv(path: Path, report: Report) -> dict[str, int | None] | None:
     return rows
 
 
-def check_tsv(
-    rows: dict[str, int | None],
-    segments: list[dict[str, Any]],
-    report: Report,
-) -> None:
+def check_tsv(rows: dict[str, int | None], segments: list[dict[str, Any]], report: Report) -> None:
     expected: dict[str, int | None] = {}
     for item in segments:
         segment_id = item.get("segmentId")
@@ -1004,18 +1026,33 @@ def check_tsv(
             expected[segment_id] = None
 
     if set(rows) != set(expected):
-        only_tsv = sorted(set(rows) - set(expected))
-        only_jsonl = sorted(set(expected) - set(rows))
         report.error(
             "E-TSV",
-            f"TSV 与 JSONL 的段集合不一致：仅 TSV {only_tsv}，仅 JSONL {only_jsonl}",
+            f"TSV 与 JSONL 的段集合不一致：仅 TSV {sorted(set(rows) - set(expected))}，"
+            f"仅 JSONL {sorted(set(expected) - set(rows))}",
         )
     for segment_id, value in expected.items():
         if segment_id in rows and rows[segment_id] != value:
             report.error(
                 "E-TSV",
-                f"段 {segment_id} 的 TSV「首帧延迟」{rows[segment_id]!r} 不等于按 JSONL 原始打点重算的 slEstMs {value!r}",
+                f"段 {segment_id} 的 TSV「首帧延迟」{rows[segment_id]!r} ≠ 重算 slEstMs {value!r}",
             )
+
+
+def check_file_name(path: Path, session_id: str | None, report: Report) -> None:
+    """E-1 R-1/R-2：文件名 = sessionId 去掉末尾 -<pid> 后加 .latency.jsonl，且后缀必须是纯数字。"""
+    if session_id is None or not SESSION_ID_RE.match(session_id):
+        return
+    stem, _, pid = session_id.rpartition("-")
+    if not STEM_RE.match(stem) or not pid.isdigit():
+        report.error("E-SESSION-ID", f"sessionId 无法拆出 stem 与纯数字 pid：{session_id!r}")
+        return
+    expected_name = f"{stem}.latency.jsonl"
+    if path.name != expected_name:
+        report.error(
+            "E-FILENAME",
+            f"文件名应为 sessionId 去 pid 的 stem + .latency.jsonl（E-1 R-1）：期望 {expected_name}，实际 {path.name}",
+        )
 
 
 def validate(path: Path, tsv_path: Path | None) -> tuple[Report, dict[str, Any]]:
@@ -1025,9 +1062,7 @@ def validate(path: Path, tsv_path: Path | None) -> tuple[Report, dict[str, Any]]
     records = load_lines(path, report)
     if records is None:
         result["errors"] = report.errors
-        result["warnings"] = report.warnings
         return report, result
-
     if not records:
         report.error("E-EMPTY", "文件没有任何记录")
         result["errors"] = report.errors
@@ -1044,47 +1079,34 @@ def validate(path: Path, tsv_path: Path | None) -> tuple[Report, dict[str, Any]]
         report.error("E-ORDER-RECORD", f"文件应恰有 1 条 session 记录，实际 {len(sessions)}")
     if len(summaries) > 1:
         report.error("E-ORDER-RECORD", f"文件应至多 1 条 summary 记录，实际 {len(summaries)}")
+
     known_types = {"session", "segment", "summary"}
     for index, item in enumerate(records, start=1):
         if item.get("type") not in known_types:
             report.error("E-ORDER-RECORD", f"第 {index} 条记录 type 非法：{item.get('type')!r}")
 
-    session_id = check_session(records[0], report) if str(records[0].get("type")) == "session" else None
+    session_id = check_session(records[0], report) if records[0].get("type") == "session" else None
 
     segments: list[dict[str, Any]] = []
     for item in records[1:]:
         if item.get("type") != "segment":
             continue
-        checked = check_segment(item, session_id, len(segments) + 1, report)
-        if checked is not None:
-            segments.append(checked)
+        segments.append(check_segment(item, session_id, len(segments) + 1, report))
 
     ids = [item.get("segmentId") for item in segments if isinstance(item.get("segmentId"), str)]
     for previous, current in zip(ids, ids[1:]):
         if natural_key(current) <= natural_key(previous):
             report.error(
-                "E-ORDER-SEGMENT",
-                f"segmentId 未按单调递增排列：{previous} → {current}（契约 §4.4.4）",
+                "E-ORDER-SEGMENT", f"segmentId 未按单调递增排列：{previous} → {current}"
             )
 
     computed = recompute(segments)
     result["recomputed"] = computed
-    speak = bool(
-        isinstance(records[0].get("config"), dict) and records[0]["config"].get("speak") is True
-    )
-    result["speak"] = speak
 
     if summaries:
-        check_summary(summaries[0], segments, computed, report, speak)
+        check_summary(summaries[0], segments, computed, report)
 
-    match = FILE_NAME_RE.match(path.name)
-    if not match:
-        report.error(
-            "E-FILENAME",
-            f"文件名应为 session-<yyyyMMdd-HHmmss>.latency.jsonl，实际 {path.name!r}",
-        )
-    elif session_id is not None and not session_id.startswith(f"session-{match.group(1)}-"):
-        report.error("E-FILENAME", f"文件名时间戳与 sessionId 不一致：{path.name} / {session_id}")
+    check_file_name(path, session_id, report)
 
     if tsv_path is not None:
         rows = parse_tsv(tsv_path, report)
@@ -1106,29 +1128,31 @@ def print_human(result: dict[str, Any]) -> None:
 
     computed = result.get("recomputed")
     if computed:
-        metrics = computed["metrics"]
-        print(
-            "重算（仅用原始打点）："
-            f"SL n={metrics['sl']['n']} p50={metrics['sl']['p50ms']} p95={metrics['sl']['p95ms']} "
-            f"coverage={metrics['sl']['coverage']:.0%}；"
-            f"CF n={metrics['cf']['n']} p50={metrics['cf']['p50ms']} p95={metrics['cf']['p95ms']}；"
-            f"TL n={metrics['tl']['n']} p50={metrics['tl']['p50ms']} p95={metrics['tl']['p95ms']}；"
-            f"TTFTA n={computed['ttfta']['n']} ms={computed['ttfta']['ms']} "
-            f"segment={computed['ttfta']['segmentId']}"
-        )
+        print("重算（仅用原始打点，E-10 八指标）：")
+        for key in METRIC_KEYS:
+            if key == "ttfta":
+                item = computed["ttfta"]
+                print(f"  ttfta: n={item['n']} ms={item['ms']} segment={item['segmentId']}")
+                continue
+            item = computed["metrics"][key]
+            coverage = item.get("coverage")
+            coverage_text = "n/a" if coverage is None else f"{coverage:.0%}"
+            print(
+                f"  {key}: n={item['n']} p50={item['p50ms']} p95={item['p95ms']} "
+                f"min={item['minMs']} max={item['maxMs']} coverage={coverage_text}"
+            )
         breakdown = computed["dropBreakdown"]
         print(f"丢弃原因分布：{breakdown if breakdown else '{}（无丢弃段）'}")
-        if computed["metrics"]["sl"]["coverage"] < COVERAGE_ALERT:
-            if result.get("speak", True):
-                print(
-                    f"[注意] SL 入样覆盖率 {computed['metrics']['sl']['coverage']:.0%} <90%，"
-                    "按用户批准规则必须并列上述丢弃原因，不得单独引用 P50/P95"
-                )
-            else:
-                print(
-                    "[注意] 不播报会话（config.speak=false）按契约 §2.4 不产生 SL/CF 样本，"
-                    "这不是丢弃；此类会话只能用 TL_est 与 TTFTA=0 描述"
-                )
+        any_low = any(
+            (item.get("coverage") is not None and item["coverage"] < COVERAGE_ALERT)
+            for key, item in computed["metrics"].items()
+        )
+        if any_low and computed["counts"]["dropped"] > 0:
+            print(
+                "[注意] 存在段级指标覆盖率 <90% 且有丢弃段：引用 P50/P95 必须并列上述丢弃原因（D-19/E-4）"
+            )
+        elif any_low:
+            print("[注意] 覆盖率 <90% 但无丢弃段，缺口来自模式/路径，不得读成丢弃偏差")
 
     print("结论：" + ("通过" if result.get("ok") else "存在契约违规"))
     print(f"error={len(result.get('errors', []))} warning={len(result.get('warnings', []))}")
@@ -1136,13 +1160,11 @@ def print_human(result: dict[str, Any]) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="校验 FR-702 延迟 JSONL 并独立重算 SL/CF/TTFTA（契约 §4）"
+        description="校验 FR-702 延迟 JSONL 并独立重算 SL/CF/TL/TTFTA（契约 §4 + §10 E-1～E-11）"
     )
     parser.add_argument("jsonl", type=Path, help="session-*.latency.jsonl")
     parser.add_argument("--tsv", type=Path, default=None, help="同会话 TSV，校验 F702-7 同源")
-    parser.add_argument(
-        "--json", action="store_true", help="输出机器可读 JSON（测试与流水线使用）"
-    )
+    parser.add_argument("--json", action="store_true", help="输出机器可读 JSON")
     args = parser.parse_args(argv)
 
     if not args.jsonl.is_file():

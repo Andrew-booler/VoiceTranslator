@@ -93,33 +93,37 @@ internal static class LatencyJsonlFactory
             ["completedSegments"] = completedCount,
             ["droppedSegments"] = 0,
             ["dropBreakdown"] = new JsonObject(),
+            ["metrics"] = new JsonObject
+            {
+                ["sl"] = Stats(sl, includeOver4s: true),
+                ["cf"] = Stats(cf, includeOver4s: true),
+                ["tl"] = Stats(tl, includeOver4s: true),
+                ["ttfta"] = new JsonObject
+                {
+                    ["n"] = 1,
+                    ["ms"] = ttftaMs,
+                    ["segmentId"] = ttftaFirst["segmentId"]!.GetValue<string>(),
+                },
+                ["mt"] = Stats(mt),
+                ["ttsFirstPacket"] = Stats(tts),
+                ["playStart"] = Stats(play),
+                ["asrFinalize"] = Stats(asr),
+            },
             ["sampleCoverage"] = new JsonObject
             {
-                ["sl"] = Coverage(completedCount, completedCount),
+                ["sl"] = Coverage(sl.Count, completedCount),
                 ["cf"] = Coverage(cf.Count, completedCount),
-                ["ttl"] = Coverage(tl.Count, completedCount),
-            },
-            ["slEst"] = Stats(sl, includeOver4s: true),
-            ["commitToFirstFrame"] = Stats(cf, includeOver4s: true),
-            ["tlEst"] = Stats(tl, includeOver4s: true),
-            ["stages"] = new JsonObject
-            {
-                ["mt"] = Stats(mt, includeOver4s: false, includeBounds: false),
-                ["ttsFirstPacket"] = Stats(tts, includeOver4s: false, includeBounds: false),
-                ["playStart"] = Stats(play, includeOver4s: false, includeBounds: false),
-                ["asrFinalize"] = Stats(asr, includeOver4s: false, includeBounds: false),
-            },
-            ["ttfta"] = new JsonObject
-            {
-                ["n"] = 1,
-                ["ms"] = ttftaMs,
-                ["segmentId"] = ttftaFirst["segmentId"]!.GetValue<string>(),
+                ["tl"] = Coverage(tl.Count, completedCount),
+                ["mt"] = Coverage(mt.Count, completedCount),
+                ["ttsFirstPacket"] = Coverage(tts.Count, completedCount),
+                ["playStart"] = Coverage(play.Count, completedCount),
+                ["asrFinalize"] = Coverage(asr.Count, completedCount),
             },
             ["sufficiency"] = new JsonObject
             {
                 ["sl"] = Sufficiency(completedCount),
                 ["cf"] = Sufficiency(cf.Count),
-                ["ttl"] = Sufficiency(tl.Count),
+                ["tl"] = Sufficiency(tl.Count),
                 ["ttfta"] = Sufficiency(1),
                 ["mt"] = Sufficiency(mt.Count),
                 ["ttsFirstPacket"] = Sufficiency(tts.Count),
@@ -129,17 +133,28 @@ internal static class LatencyJsonlFactory
             ["thresholdProfile"] = new JsonObject
             {
                 ["id"] = "D-19-v1",
-                ["slP50Ms"] = 1500,
-                ["slP95Ms"] = 2500,
-                ["ttftaP50Ms"] = 3000,
-                ["ttftaP95Ms"] = 5000,
+                ["metrics"] = new JsonObject
+                {
+                    ["sl"] = new JsonObject { ["p50ms"] = 1500, ["p95ms"] = 2500 },
+                    ["ttfta"] = new JsonObject { ["p50ms"] = 3000, ["p95ms"] = 5000 },
+                    ["cf"] = null,
+                    ["tl"] = null,
+                    ["mt"] = null,
+                    ["ttsFirstPacket"] = null,
+                    ["playStart"] = null,
+                    ["asrFinalize"] = null,
+                },
             },
             ["verdict"] = new JsonObject
             {
                 ["sl"] = completedCount >= 30 ? "pass" : "insufficient-samples",
                 ["cf"] = "not-adjudicated",
-                ["ttl"] = "not-adjudicated",
+                ["tl"] = "not-adjudicated",
                 ["ttfta"] = "insufficient-samples",
+                ["mt"] = "not-adjudicated",
+                ["ttsFirstPacket"] = "not-adjudicated",
+                ["playStart"] = "not-adjudicated",
+                ["asrFinalize"] = "not-adjudicated",
             },
         };
 
@@ -175,7 +190,7 @@ internal static class LatencyJsonlFactory
             ["maxUtteranceSeconds"] = 10,
             ["ttsConcurrency"] = 2,
             ["echoSuppression"] = true,
-            ["ducking"] = "lower",
+            ["ducking"] = "duck",
             ["model"] = new JsonObject
             {
                 ["asr"] = "paraformer-realtime-v2",
@@ -189,24 +204,19 @@ internal static class LatencyJsonlFactory
     {
         ["sample"] = sample,
         ["submitted"] = submitted,
+        ["ratio"] = submitted == 0 ? null : (double)sample / submitted,
     };
 
-    private static JsonObject Stats(
-        List<int> values,
-        bool includeOver4s,
-        bool includeBounds = true)
+    private static JsonObject Stats(List<int> values, bool includeOver4s = false)
     {
         var result = new JsonObject
         {
             ["n"] = values.Count,
             ["p50ms"] = Percentile(values, 0.5),
             ["p95ms"] = Percentile(values, 0.95),
+            ["minMs"] = values.Min(),
+            ["maxMs"] = values.Max(),
         };
-        if (includeBounds)
-        {
-            result["minMs"] = values.Min();
-            result["maxMs"] = values.Max();
-        }
 
         if (includeOver4s)
         {
