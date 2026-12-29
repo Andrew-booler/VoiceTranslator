@@ -138,6 +138,76 @@ public sealed class LogDirectoryResolverTests
             Directory.Delete(root, recursive: true);
         }
     }
+
+    [Fact]
+    public void FindExistingDirectory_Falls_Back_To_Existing_Fallback()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "vt-logdir-" + Guid.NewGuid().ToString("N"));
+        var primary = Path.Combine(root, LogDirectoryResolver.FolderName);
+        var fallback = Path.Combine(root, "fallback");
+        Directory.CreateDirectory(fallback);
+        try
+        {
+            Assert.Equal(fallback, LogDirectoryResolver.FindExistingDirectory(root, fallback));
+            Assert.False(Directory.Exists(primary));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void FindExistingDirectory_Prefers_Primary_When_Both_Exist()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "vt-logdir-" + Guid.NewGuid().ToString("N"));
+        var primary = Path.Combine(root, LogDirectoryResolver.FolderName);
+        var fallback = Path.Combine(root, "fallback");
+        Directory.CreateDirectory(primary);
+        Directory.CreateDirectory(fallback);
+        try
+        {
+            Assert.Equal(primary, LogDirectoryResolver.FindExistingDirectory(root, fallback));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(null, @"C:\fallback")]
+    [InlineData("", @"C:\fallback")]
+    [InlineData("  ", @"C:\fallback")]
+    [InlineData(@"C:\app", null)]
+    [InlineData(@"C:\app", "  ")]
+    public void FindExistingDirectory_Validates_Arguments(string? baseDirectory, string? fallbackDirectory)
+    {
+        Assert.ThrowsAny<ArgumentException>(
+            () => LogDirectoryResolver.FindExistingDirectory(baseDirectory!, fallbackDirectory!));
+    }
+
+    [Fact]
+    public void FindExistingDirectory_Agrees_With_Resolve_When_Directory_Is_Writable()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "vt-logdir-" + Guid.NewGuid().ToString("N"));
+        var primary = Path.Combine(root, LogDirectoryResolver.FolderName);
+        var fallback = Path.Combine(root, "fallback");
+        Directory.CreateDirectory(primary);
+        try
+        {
+            var (resolved, fellBack) = LogDirectoryResolver.Resolve(root, fallback, _ => true);
+            var existing = LogDirectoryResolver.FindExistingDirectory(root, fallback);
+
+            Assert.False(fellBack);
+            Assert.NotNull(resolved);
+            Assert.Equal(Path.GetFullPath(resolved!), Path.GetFullPath(existing!));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
 }
 
 public sealed class RollingFileLogSinkTests : IDisposable

@@ -480,6 +480,13 @@ public sealed class SegmentScheduler : IAsyncDisposable
             segment,
             SegmentDropReason.EchoSuppressed,
             $"回声抑制命中（{Describe(strategy)}，FR-107）：该段采集结束时刻落在已播区间内，或文本与已播内容高度相似。");
+
+        // E-9：用同一次判定结果写只读命中方案（仅在本段确实被丢弃时写，重复写由段自身抛异常）。
+        if (segment.State == SegmentState.Dropped && segment.DropReason == SegmentDropReason.EchoSuppressed)
+        {
+            segment.MarkEchoStrategy(strategy);
+        }
+
         return true;
     }
 

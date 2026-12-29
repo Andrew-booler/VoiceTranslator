@@ -6,14 +6,30 @@ using VoiceTranslator.Core.Presentation;
 namespace VoiceTranslator.Core.Tests;
 
 /// <summary>
-/// FR-702 按段阶段耗时导出（JSONL）的契约断言：记录结构、空值语义、样本充分度三态、
-/// 与 TSV 同值、派生量可由原始打点重算、编码与不含敏感内容。
+/// FR-702 按段阶段耗时导出（JSONL）的契约断言（含 §10 勘误 E-1～E-11）：
+/// 记录结构、空值语义、样本充分度三态、判定顺序、与 TSV 同值、派生量可重算、编码与不含敏感内容。
 /// </summary>
 public sealed class SessionLatencyExportTests
 {
     private static readonly DateTimeOffset StartedAt = new(2026, 12, 29, 10, 30, 0, TimeSpan.FromHours(8));
 
     private const string SessionId = "session-20261229-103000-4242";
+
+    private static readonly string[] MetricKeys =
+    {
+        "sl", "cf", "tl", "ttfta", "mt", "ttsFirstPacket", "playStart", "asrFinalize",
+    };
+
+    private static readonly string[] SegmentMetricKeys =
+    {
+        "sl", "cf", "tl", "mt", "ttsFirstPacket", "playStart", "asrFinalize",
+    };
+
+    private static readonly string[] DerivedKeys =
+    {
+        "slEstMs", "commitToFirstFrameMs", "tlEstMs", "asrFinalizeMs", "mtMs",
+        "ttsFirstPacketMs", "playStartMs", "totalMs", "over4s",
+    };
 
     [Fact]
     public void Jsonl_Starts_With_Session_Then_Segments_By_Id_Then_Summary()
@@ -40,6 +56,7 @@ public sealed class SessionLatencyExportTests
         Assert.Equal("2026-12-29T10:30:00+08:00", sessionRoot.GetProperty("startedAt").GetString());
         Assert.True(sessionRoot.GetProperty("config").GetProperty("speak").GetBoolean());
         Assert.Equal(400, sessionRoot.GetProperty("config").GetProperty("maxSentenceSilenceMs").GetInt32());
+        Assert.Equal("off", sessionRoot.GetProperty("config").GetProperty("ducking").GetString());
         Assert.Equal("zh", sessionRoot.GetProperty("language").GetProperty("target").GetString());
 
         var ids = new List<string>();
@@ -53,9 +70,29 @@ public sealed class SessionLatencyExportTests
         Assert.Equal(new[] { "u-000001", "u-000002" }, ids);
 
         using var summary = JsonDocument.Parse(lines[^1]);
-        Assert.Equal("summary", summary.RootElement.GetProperty("type").GetString());
-        Assert.Equal(1, summary.RootElement.GetProperty("ttfta").GetProperty("n").GetInt32());
-        Assert.Equal("u-000001", summary.RootElement.GetProperty("ttfta").GetProperty("segmentId").GetString());
+        var root = summary.RootElement;
+        Assert.Equal("summary", root.GetProperty("type").GetString());
+        Assert.Equal(1, root.GetProperty("metrics").GetProperty("ttfta").GetProperty("n").GetInt32());
+        Assert.Equal("u-000001", root.GetProperty("metrics").GetProperty("ttfta").GetProperty("segmentId").GetString());
+        Assert.Equal(2000, root.GetProperty("metrics").GetProperty("ttfta").GetProperty("ms").GetInt32());
+    }
+
+    [Fact]
+    public void Session_File_Stem_Follows_SessionId_And_Pairs_With_Tsv()
+    {
+        const string sessionId = "session-20261229-140355-12345";
+
+        Assert.Equal("session-20261229-140355", SessionLatencyExport.SessionFileStem(sessionId));
+        Assert.Equal("session-20261229-140355.latency.jsonl", SessionLatencyExport.FileNameFor(sessionId));
+        Assert.Equal("session-20261229-140355.tsv", SessionLatencyExport.TsvFileNameFor(sessionId));
+
+        // R-2：内容里的 sessionId 必须以前缀 + 纯数字组成，只做前缀匹配不算通过。
+        var stem = SessionLatencyExport.SessionFileStem(sessionId);
+        Assert.StartsWith(stem + "-", sessionId, StringComparison.Ordinal);
+        Assert.True(sessionId[(stem.Length + 1)..].All(char.IsAsciiDigit));
+
+        Assert.Throws<ArgumentException>(() => SessionLatencyExport.SessionFileStem("session-20261229-140355-abc"));
+        Assert.Throws<ArgumentException>(() => SessionLatencyExport.SessionFileStem(" "));
     }
 
     [Fact]
@@ -64,6 +101,7 @@ public sealed class SessionLatencyExportTests
         var dropped = new Segment("u-000001", Language.En, TimeSpan.FromMilliseconds(0), TimeSpan.FromMilliseconds(1500));
         dropped.Advance(SegmentState.Recognizing, TimeSpan.FromMilliseconds(1500));
         dropped.Drop(SegmentDropReason.EchoSuppressed, TimeSpan.FromMilliseconds(1700), "回声抑制命中（策略①播放时间窗）");
+        dropped.MarkEchoStrategy(EchoSuppressionStrategy.PlaybackWindow);
 
         var line = SessionLatencyExport.BuildSegmentLine(SessionId, SegmentTiming.FromSegment(dropped));
         using var document = JsonDocument.Parse(line);
@@ -72,12 +110,76 @@ public sealed class SessionLatencyExportTests
         Assert.Equal("dropped", root.GetProperty("state").GetString());
         Assert.Equal("EchoSuppressed", root.GetProperty("dropReason").GetString());
         Assert.Equal("回声抑制命中（策略①播放时间窗）", root.GetProperty("dropDetail").GetString());
+        Assert.Equal("PlaybackWindow", root.GetProperty("echoStrategy").GetString());
         Assert.Equal(JsonValueKind.Null, root.GetProperty("translationStartedAtMs").ValueKind);
         Assert.Equal(JsonValueKind.Null, root.GetProperty("firstPlaybackFrameSubmittedAtMs").ValueKind);
         Assert.Equal(JsonValueKind.Null, root.GetProperty("slEstMs").ValueKind);
-        Assert.Equal(JsonValueKind.Null, root.GetProperty("echoStrategy").ValueKind);
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("over4s").ValueKind); // E-2：真值不可判定时 null，不用 false
         Assert.Equal(0, root.GetProperty("pcmStartMs").GetInt32()); // 0 是合法值，不是「没有打点」
-        Assert.False(root.GetProperty("over4s").GetBoolean());
+        Assert.Null(SegmentTiming.FromSegment(dropped).Over4s);
+    }
+
+    [Fact]
+    public void Echo_Strategy_Is_Only_Writable_On_Echo_Dropped_Segment()
+    {
+        var segment = new Segment("u-000001", Language.En, TimeSpan.FromMilliseconds(0), TimeSpan.FromMilliseconds(1500));
+        segment.Advance(SegmentState.Recognizing, TimeSpan.FromMilliseconds(1500));
+
+        // 非回声丢弃：不允许写
+        segment.Drop(SegmentDropReason.EmptyText, TimeSpan.FromMilliseconds(1600));
+        Assert.Throws<InvalidOperationException>(() => segment.MarkEchoStrategy(EchoSuppressionStrategy.TextSimilarity));
+
+        var echoed = new Segment("u-000002", Language.En, TimeSpan.FromMilliseconds(0), TimeSpan.FromMilliseconds(1500));
+        echoed.Advance(SegmentState.Recognizing, TimeSpan.FromMilliseconds(1500));
+        echoed.Drop(SegmentDropReason.EchoSuppressed, TimeSpan.FromMilliseconds(1600));
+        echoed.MarkEchoStrategy(EchoSuppressionStrategy.TextSimilarity);
+
+        Assert.Equal(EchoSuppressionStrategy.TextSimilarity, echoed.EchoStrategy);
+        Assert.Throws<InvalidOperationException>(() => echoed.MarkEchoStrategy(EchoSuppressionStrategy.PlaybackWindow));
+        Assert.Equal("TextSimilarity", SegmentTiming.FromSegment(echoed).EchoStrategy);
+    }
+
+    [Fact]
+    public void PcmEndBasis_Maps_Only_From_AudioOrigin_And_Keeps_Forced_Invariant()
+    {
+        var expected = new (SegmentAudioOrigin Origin, string Basis, bool Forced)[]
+        {
+            (SegmentAudioOrigin.LocalVad, "local-vad", false),
+            (SegmentAudioOrigin.ServerSentenceEnd, "server-sentence-end", false),
+            (SegmentAudioOrigin.ForcedTruncation, "forced-truncation", true),
+            (SegmentAudioOrigin.StopFlush, "stop-flush", true),
+            (SegmentAudioOrigin.SplitShare, "split-share", true),
+        };
+
+        foreach (var (origin, basis, forced) in expected)
+        {
+            var segment = new Segment(
+                "u-000001",
+                Language.En,
+                TimeSpan.FromMilliseconds(0),
+                TimeSpan.FromMilliseconds(1000),
+                TimeSpan.FromMilliseconds(1100),
+                forcedTruncation: forced,
+                audioOrigin: origin);
+
+            Assert.Equal(origin, segment.AudioOrigin);
+            Assert.Equal(basis, SegmentTiming.DescribePcmEndBasis(segment));
+            // 不变式（E-8）：ForcedTruncation 由 AudioOrigin 唯一决定。
+            Assert.Equal(
+                segment.AudioOrigin is not SegmentAudioOrigin.LocalVad
+                    and not SegmentAudioOrigin.ServerSentenceEnd,
+                segment.ForcedTruncation);
+        }
+
+        // 旧构造点只传 forcedTruncation=true：来源按强制截断处理，行为不变。
+        var legacy = new Segment(
+            "u-000009",
+            Language.En,
+            TimeSpan.FromMilliseconds(0),
+            TimeSpan.FromMilliseconds(1000),
+            forcedTruncation: true);
+        Assert.Equal(SegmentAudioOrigin.ForcedTruncation, legacy.AudioOrigin);
+        Assert.True(legacy.ForcedTruncation);
     }
 
     [Fact]
@@ -90,17 +192,66 @@ public sealed class SessionLatencyExportTests
         using var segmentLine = JsonDocument.Parse(lines[1]);
         Assert.Equal(JsonValueKind.Null, segmentLine.RootElement.GetProperty("firstPlaybackFrameSubmittedAtMs").ValueKind);
         Assert.Equal(JsonValueKind.Null, segmentLine.RootElement.GetProperty("slEstMs").ValueKind);
+        Assert.Equal(JsonValueKind.Null, segmentLine.RootElement.GetProperty("over4s").ValueKind);
         Assert.Equal(200, segmentLine.RootElement.GetProperty("tlEstMs").GetInt32());
         Assert.Equal(JsonValueKind.Null, segmentLine.RootElement.GetProperty("commitToFirstFrameMs").ValueKind);
 
         using var summary = JsonDocument.Parse(lines[^1]);
         var root = summary.RootElement;
-        Assert.Equal(0, root.GetProperty("slEst").GetProperty("n").GetInt32());
-        Assert.Equal(JsonValueKind.Null, root.GetProperty("slEst").GetProperty("p50ms").ValueKind);
+        var sl = root.GetProperty("metrics").GetProperty("sl");
+        Assert.Equal(0, sl.GetProperty("n").GetInt32());
+        Assert.Equal(JsonValueKind.Null, sl.GetProperty("p50ms").ValueKind);
+        Assert.Equal(JsonValueKind.Null, sl.GetProperty("p95ms").ValueKind);
+        Assert.Equal(JsonValueKind.Null, sl.GetProperty("minMs").ValueKind);
+        Assert.Equal(JsonValueKind.Null, sl.GetProperty("maxMs").ValueKind);
+        Assert.Equal(0, sl.GetProperty("over4s").GetInt32());
+
         Assert.Equal("insufficient", root.GetProperty("sufficiency").GetProperty("sl").GetString());
         Assert.Equal("insufficient-samples", root.GetProperty("verdict").GetProperty("sl").GetString());
-        Assert.Equal(1, root.GetProperty("tlEst").GetProperty("n").GetInt32());
-        Assert.Equal(0, root.GetProperty("ttfta").GetProperty("n").GetInt32());
+        Assert.Equal(1, root.GetProperty("metrics").GetProperty("tl").GetProperty("n").GetInt32());
+        Assert.Equal(0, root.GetProperty("metrics").GetProperty("ttfta").GetProperty("n").GetInt32());
+
+        var coverage = root.GetProperty("sampleCoverage").GetProperty("sl");
+        Assert.Equal(0, coverage.GetProperty("sample").GetInt32());
+        Assert.Equal(1, coverage.GetProperty("submitted").GetInt32()); // E-4：分母是 submittedSegments
+        Assert.Equal(0, coverage.GetProperty("ratio").GetDouble());
+    }
+
+    [Fact]
+    public void Summary_Uses_Eight_Metric_Keys_And_Seven_Segment_Coverage_Keys()
+    {
+        var segments = new[] { Completed("u-000001", pcmEndMs: 2000, commitMs: 2200, playbackMs: 3000) };
+        var line = SessionLatencyExport.BuildSummaryLine(
+            SessionLatencyExport.Summarize(
+                SessionLatencyExport.ProjectSegments(segments),
+                submittedSegments: 1));
+        using var document = JsonDocument.Parse(line);
+        var root = document.RootElement;
+
+        foreach (var key in MetricKeys)
+        {
+            Assert.True(root.GetProperty("metrics").TryGetProperty(key, out _), $"metrics 缺 {key}");
+            Assert.True(root.GetProperty("sufficiency").TryGetProperty(key, out _), $"sufficiency 缺 {key}");
+            Assert.True(root.GetProperty("verdict").TryGetProperty(key, out _), $"verdict 缺 {key}");
+            Assert.True(
+                root.GetProperty("thresholdProfile").GetProperty("metrics").TryGetProperty(key, out _),
+                $"thresholdProfile.metrics 缺 {key}");
+        }
+
+        foreach (var key in SegmentMetricKeys)
+        {
+            Assert.True(root.GetProperty("sampleCoverage").TryGetProperty(key, out _), $"sampleCoverage 缺 {key}");
+        }
+
+        // ttfta 不入 sampleCoverage（会话级覆盖率无信息量）。
+        Assert.False(root.GetProperty("sampleCoverage").TryGetProperty("ttfta", out _));
+
+        // 旧键名不得并存（E-10 第 6 条）。
+        Assert.False(root.TryGetProperty("slEst", out _));
+        Assert.False(root.TryGetProperty("commitToFirstFrame", out _));
+        Assert.False(root.TryGetProperty("tlEst", out _));
+        Assert.False(root.TryGetProperty("stages", out _));
+        Assert.False(root.GetProperty("thresholdProfile").TryGetProperty("slP50Ms", out _));
     }
 
     [Theory]
@@ -119,7 +270,7 @@ public sealed class SessionLatencyExportTests
 
         Assert.Equal(sufficiency, summary.Sufficiency[SessionLatencyExport.KeySl]);
         Assert.Equal(verdict, summary.Verdict[SessionLatencyExport.KeySl]);
-        Assert.Equal(count, summary.SlEst.N);
+        Assert.Equal(count, summary.Sl.N);
 
         var allowedSufficiency = new[]
         {
@@ -139,8 +290,12 @@ public sealed class SessionLatencyExportTests
 
         if (count == 1)
         {
-            Assert.Null(summary.SlEst.P50Ms);
-            Assert.Equal(0, summary.SlEst.Over4s);
+            Assert.Null(summary.Sl.P50Ms);
+            Assert.Equal(0, summary.Sl.Over4s);
+        }
+        else
+        {
+            Assert.NotNull(summary.Sl.P50Ms);
         }
     }
 
@@ -162,32 +317,57 @@ public sealed class SessionLatencyExportTests
             submittedSegments: 120);
 
         Assert.Equal(SessionLatencyExport.SufficiencyAcceptance, summary.Sufficiency[SessionLatencyExport.KeySl]);
-        Assert.Equal(2500, summary.ThresholdProfile.SlP95Ms);
+        Assert.Equal(2500, summary.ThresholdProfile.ThresholdFor(SessionLatencyExport.KeySl)!.P95Ms);
         Assert.Equal(SessionLatencyExport.VerdictFail, summary.Verdict[SessionLatencyExport.KeySl]);
     }
 
-    [Fact]
-    public void Cf_Has_No_Threshold_And_Is_Not_Adjudicated()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(35)]
+    [InlineData(120)]
+    public void Cf_Is_Not_Adjudicated_At_Any_Sample_Size(int count)
     {
-        var segments = Enumerable.Range(1, 35)
+        var segments = Enumerable.Range(1, count)
             .Select(index => Completed($"u-{index:D6}", pcmEndMs: 1000 * index, commitMs: 1000 * index + 100, playbackMs: 1000 * index + 1000))
             .ToArray();
 
         var summary = SessionLatencyExport.Summarize(
             SessionLatencyExport.ProjectSegments(segments),
-            submittedSegments: 35);
+            submittedSegments: count);
 
-        Assert.Equal(35, summary.CommitToFirstFrame.N);
+        Assert.Equal(count, summary.Cf.N);
+        // E-3：无门槛优先于样本不足 —— CF 恒为 not-adjudicated，不写 insufficient-samples。
         Assert.Equal(SessionLatencyExport.VerdictNotAdjudicated, summary.Verdict[SessionLatencyExport.KeyCf]);
-        Assert.Null(summary.ThresholdProfile.CfP50Ms);
+        Assert.Null(summary.ThresholdProfile.ThresholdFor(SessionLatencyExport.KeyCf));
+        Assert.Equal(
+            count switch
+            {
+                < SessionLatencyExport.DescriptiveSampleCount => SessionLatencyExport.SufficiencyInsufficient,
+                < SessionLatencyExport.AcceptanceSampleCount => SessionLatencyExport.SufficiencyDescriptive,
+                _ => SessionLatencyExport.SufficiencyAcceptance,
+            },
+            summary.Sufficiency[SessionLatencyExport.KeyCf]);
+    }
 
-        var line = SessionLatencyExport.BuildSummaryLine(summary);
-        using var document = JsonDocument.Parse(line);
-        var profile = document.RootElement.GetProperty("thresholdProfile");
-        Assert.Equal("D-19-v1", profile.GetProperty("id").GetString());
-        Assert.False(profile.TryGetProperty("cfP50Ms", out _));
-        Assert.Equal(1500, profile.GetProperty("slP50Ms").GetInt32());
-        Assert.Equal(5000, profile.GetProperty("ttftaP95Ms").GetInt32());
+    [Fact]
+    public void Ttfta_Uses_Session_Level_Thresholds_And_Single_Sample()
+    {
+        var segments = new[]
+        {
+            Completed("u-000001", pcmEndMs: 2000, commitMs: 2200, playbackMs: null),
+            Completed("u-000002", pcmEndMs: 4000, commitMs: 4200, playbackMs: 5000),
+        };
+
+        var summary = SessionLatencyExport.Summarize(
+            SessionLatencyExport.ProjectSegments(segments),
+            submittedSegments: 2);
+
+        Assert.Equal(1, summary.Ttfta.N);
+        Assert.Equal("u-000002", summary.Ttfta.SegmentId);
+        Assert.Equal(2000, summary.Ttfta.Ms); // 5000 − 3000（pcmStart = pcmEnd − 1000）
+        Assert.Equal(SessionLatencyExport.SufficiencyInsufficient, summary.Sufficiency[SessionLatencyExport.KeyTtfta]);
+        // 会话级门槛存在，但 n=1 < 100 会话 → insufficient-samples（不是 not-adjudicated）。
+        Assert.Equal(SessionLatencyExport.VerdictInsufficientSamples, summary.Verdict[SessionLatencyExport.KeyTtfta]);
     }
 
     [Fact]
@@ -238,13 +418,13 @@ public sealed class SessionLatencyExportTests
     }
 
     [Fact]
-    public void Derived_Fields_Can_Be_Recomputed_From_Raw_Points()
+    public void Derived_Fields_Are_Always_Present_And_Can_Be_Recomputed_From_Raw_Points()
     {
         var segments = new[]
         {
             Completed("u-000001", pcmEndMs: 2000, commitMs: 2200, playbackMs: 3000),
             Completed("u-000002", pcmEndMs: 5000, commitMs: null, playbackMs: 5800),
-            Completed("u-000003", pcmEndMs: 9000, commitMs: 9300, playbackMs: null, forced: true),
+            Completed("u-000003", pcmEndMs: 9000, commitMs: 9300, playbackMs: null, origin: SegmentAudioOrigin.StopFlush),
         };
 
         var jsonl = SessionLatencyExport.BuildJsonl(Metadata(), segments, submittedSegments: 3);
@@ -257,6 +437,12 @@ public sealed class SessionLatencyExportTests
                 continue;
             }
 
+            // E-2：9 个派生键必须全部出现（值可为 null）。
+            foreach (var key in DerivedKeys)
+            {
+                Assert.True(root.TryGetProperty(key, out _), $"segment 记录缺派生键 {key}");
+            }
+
             int? Raw(string name) => root.GetProperty(name).ValueKind == JsonValueKind.Number
                 ? root.GetProperty(name).GetInt32()
                 : null;
@@ -266,6 +452,7 @@ public sealed class SessionLatencyExportTests
             var commit = Raw("commitTriggeredAtMs");
             var translated = Raw("translationCompletedAtMs");
             var translationStarted = Raw("translationStartedAtMs");
+            var recognitionCompleted = Raw("recognitionCompletedAtMs");
             var synthesisFirstFrame = Raw("synthesisFirstFrameAtMs");
             var ended = Raw("endedAtMs");
             var pcmStart = Raw("pcmStartMs");
@@ -273,24 +460,22 @@ public sealed class SessionLatencyExportTests
             Assert.Equal(submitted - pcmEnd, Raw("slEstMs"));
             Assert.Equal(submitted is null || commit is null ? null : submitted - commit, Raw("commitToFirstFrameMs"));
             Assert.Equal(translated - pcmEnd, Raw("tlEstMs"));
+            Assert.Equal(recognitionCompleted - pcmEnd, Raw("asrFinalizeMs"));
             Assert.Equal(translated is null || translationStarted is null ? null : translated - translationStarted, Raw("mtMs"));
             Assert.Equal(synthesisFirstFrame is null || translated is null ? null : synthesisFirstFrame - translated, Raw("ttsFirstPacketMs"));
             Assert.Equal(submitted is null || synthesisFirstFrame is null ? null : submitted - synthesisFirstFrame, Raw("playStartMs"));
             Assert.Equal(ended - pcmStart, Raw("totalMs"));
-            Assert.Equal(Raw("slEstMs") > 4000, root.GetProperty("over4s").GetBoolean());
+
+            var over4s = root.GetProperty("over4s");
+            if (Raw("slEstMs") is { } slEst)
+            {
+                Assert.Equal(slEst > 4000, over4s.GetBoolean());
+            }
+            else
+            {
+                Assert.Equal(JsonValueKind.Null, over4s.ValueKind);
+            }
         }
-    }
-
-    [Fact]
-    public void Segment_Basis_Values_Stay_In_The_Contract_Domain()
-    {
-        var natural = Completed("u-000001", pcmEndMs: 2000, commitMs: 2200, playbackMs: 3000);
-        var truncated = Completed("u-000002", pcmEndMs: 5000, commitMs: 5200, playbackMs: 6000, forced: true);
-        var local = Completed("u-000003", pcmEndMs: 8000, commitMs: null, playbackMs: 9000);
-
-        Assert.Equal("server-sentence-end", SegmentTiming.DescribePcmEndBasis(natural));
-        Assert.Equal("forced-truncation", SegmentTiming.DescribePcmEndBasis(truncated));
-        Assert.Equal("local-vad", SegmentTiming.DescribePcmEndBasis(local));
     }
 
     [Fact]
@@ -339,7 +524,7 @@ public sealed class SessionLatencyExportTests
         int pcmEndMs,
         int? commitMs,
         int? playbackMs,
-        bool forced = false)
+        SegmentAudioOrigin origin = SegmentAudioOrigin.ServerSentenceEnd)
     {
         var segment = new Segment(
             id,
@@ -347,7 +532,9 @@ public sealed class SessionLatencyExportTests
             TimeSpan.FromMilliseconds(pcmEndMs - 1000),
             TimeSpan.FromMilliseconds(pcmEndMs),
             commitMs is { } commit ? TimeSpan.FromMilliseconds(commit) : null,
-            forced);
+            forcedTruncation: origin is not SegmentAudioOrigin.LocalVad
+                and not SegmentAudioOrigin.ServerSentenceEnd,
+            audioOrigin: origin);
 
         var translationEnd = pcmEndMs + 200;
         segment.Advance(SegmentState.Recognizing, TimeSpan.FromMilliseconds(pcmEndMs));

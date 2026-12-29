@@ -13,7 +13,8 @@ public sealed class Segment
         TimeSpan pcmStart,
         TimeSpan pcmEnd,
         TimeSpan? commitTriggeredAt = null,
-        bool forcedTruncation = false)
+        bool forcedTruncation = false,
+        SegmentAudioOrigin audioOrigin = SegmentAudioOrigin.LocalVad)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
         if (pcmEnd <= pcmStart)
@@ -26,7 +27,13 @@ public sealed class Segment
         PcmStart = pcmStart;
         PcmEnd = pcmEnd;
         CommitTriggeredAt = commitTriggeredAt;
-        ForcedTruncation = forcedTruncation;
+        // 不变式：强制截断标记由来源唯一决定（E-8）。旧构造点只传 forcedTruncation=true 时视为强制截断来源，
+        // 保证既有调用与既有单测行为不变；显式来源（含 StopFlush / SplitShare）以来源为准。
+        AudioOrigin = audioOrigin == SegmentAudioOrigin.LocalVad && forcedTruncation
+            ? SegmentAudioOrigin.ForcedTruncation
+            : audioOrigin;
+        ForcedTruncation = AudioOrigin is not SegmentAudioOrigin.LocalVad
+            and not SegmentAudioOrigin.ServerSentenceEnd;
     }
 
     /// <summary>会话内唯一的段标识，用于日志、字幕与会话记录对齐（NFR-11）。</summary>
@@ -51,10 +58,22 @@ public sealed class Segment
     public TimeSpan? CommitTriggeredAt { get; }
 
     /// <summary>
-    /// 该段是否由本地强制截断产生（提前送翻的 10s 音频上限或会话停止时的尾段）。
-    /// 这类段的原文仍来自服务端终结文本，不是中间结果（见 docs/翻译流水线设计.md「提前送翻」）。
+    /// 该段音频区间的来源（E-8）：决定导出里 <c>pcmEndBasis</c> 的取值，构造时确定、只读。
+    /// </summary>
+    public SegmentAudioOrigin AudioOrigin { get; }
+
+    /// <summary>
+    /// 该段是否由本地强制截断/停止冲刷/按句分摊产生（等价于 <see cref="AudioOrigin"/> 不属于
+    /// <see cref="SegmentAudioOrigin.LocalVad"/> 与 <see cref="SegmentAudioOrigin.ServerSentenceEnd"/>）。
+    /// 仅为兼容既有日志/TSV 语义保留，权威信息看 <see cref="AudioOrigin"/>。
     /// </summary>
     public bool ForcedTruncation { get; }
+
+    /// <summary>
+    /// 回声抑制命中方案（E-9）：仅 <see cref="SegmentDropReason.EchoSuppressed"/> 丢弃时非空，
+    /// 由调度器用同一次 <see cref="EchoDecision"/> 写入一次。
+    /// </summary>
+    public EchoSuppressionStrategy? EchoStrategy { get; private set; }
 
     public SegmentState State { get; private set; } = SegmentState.Captured;
 
@@ -158,6 +177,26 @@ public sealed class Segment
         DropReason = reason;
         DropDetail = detail;
         EndedAt = at;
+    }
+
+    /// <summary>
+    /// 记录回声抑制命中方案（E-9）：只允许在段已按 <see cref="SegmentDropReason.EchoSuppressed"/> 丢弃后写一次，
+    /// 取值必须与产生 <c>DropDetail</c> 的那次判定相同（调度器同一次调用内完成）。
+    /// </summary>
+    public void MarkEchoStrategy(EchoSuppressionStrategy strategy)
+    {
+        if (State != SegmentState.Dropped || DropReason != SegmentDropReason.EchoSuppressed)
+        {
+            throw new InvalidOperationException(
+                $"段 {Id} 当前为 {State}（{DropReason}），只有回声抑制丢弃的段可以记录命中方案。");
+        }
+
+        if (EchoStrategy is not null)
+        {
+            throw new InvalidOperationException($"段 {Id} 已记录过回声抑制命中方案。");
+        }
+
+        EchoStrategy = strategy;
     }
 
     /// <summary>记录合成首帧到达时刻；仅合成中、且只能记录一次。</summary>

@@ -31,14 +31,16 @@ public sealed record EarlyCommitOptions
 /// <param name="PcmStart">单元音频起点（上一个单元结束处）。</param>
 /// <param name="PcmEnd">单元音频终点估计（源语音结束）。</param>
 /// <param name="TriggeredAt">送翻信号产生的会话时刻（终结事件到达）。</param>
-/// <param name="Forced">是否由本地强制截断（10s 上限或会话停止）产生。</param>
+/// <param name="Forced">是否由本地强制截断/停止冲刷/按句分摊产生（由 <paramref name="AudioOrigin"/> 唯一决定）。</param>
+/// <param name="AudioOrigin">单元音频区间的来源，导出 <c>pcmEndBasis</c> 的唯一依据（E-8）。</param>
 public sealed record RecognizedUtterance(
     string Text,
     int SentenceId,
     TimeSpan PcmStart,
     TimeSpan PcmEnd,
     TimeSpan TriggeredAt,
-    bool Forced);
+    bool Forced,
+    SegmentAudioOrigin AudioOrigin = SegmentAudioOrigin.ServerSentenceEnd);
 
 /// <summary>
 /// 提前送翻协调器（docs/翻译流水线设计.md「提前送翻」）：把采集音频持续送进同一个识别任务，
@@ -304,7 +306,7 @@ public sealed class EarlyCommitCoordinator : IAsyncDisposable
                     break;
                 }
 
-                EmitUnit(unit.Text, unit.SentenceId, forced: false, EstimateEndMs());
+                EmitUnit(unit.Text, unit.SentenceId, EstimateEndMs(), SegmentAudioOrigin.ServerSentenceEnd);
                 waitUnit = session.WaitForUnitAsync(CancellationToken.None);
             }
         }
@@ -352,12 +354,17 @@ public sealed class EarlyCommitCoordinator : IAsyncDisposable
             if (pending is not null)
             {
                 // 截断信号与 sentence_end 同时到达：先到的那条单元不能因为等待任务被遗弃而丢掉。
-                EmitUnit(pending.Text, pending.SentenceId, forced: false, EstimateEndMs(), splitSentences: true);
+                EmitUnit(pending.Text, pending.SentenceId, EstimateEndMs(), SegmentAudioOrigin.ServerSentenceEnd, splitSentences: true);
             }
 
             // 即使尾段为空也走一次 EmitUnit：它负责把单元音频起点推进到截断点，
             // 否则 10s 看门狗会在同一连接的新任务上立即再次触发（截断 → 新任务 → 立即截断的热循环）。
-            EmitUnit(tail, sentenceId: -1, forced: true, SentAudioMs(), splitSentences: true);
+            EmitUnit(
+                tail,
+                sentenceId: -1,
+                SentAudioMs(),
+                exit == SessionExit.Stopped ? SegmentAudioOrigin.StopFlush : SegmentAudioOrigin.ForcedTruncation,
+                splitSentences: true);
         }
 
         return exit;
@@ -462,11 +469,11 @@ public sealed class EarlyCommitCoordinator : IAsyncDisposable
     /// 产出一个送翻单元：推进单元音频区间，过滤不可翻译文本（FR-206），回调给管线。
     /// 单元音频区间连续：下一个单元从本单元终点开始（句间静音计入下一个单元）。
     ///
-    /// <paramref name="splitSentences"/> 为真时按句末标点把文本拆成多个单元分别送翻：
-    /// 强制截断/停止尾段拿回的是「一整块」服务端定稿文本，可能包含两三句，整块送翻会让一条字幕里出现多句。
-    /// 拆出的每句仍是原文，可独立计 SL；运行中的自然断句（<c>sentence_end</c>）不拆分。
+    /// <paramref name="origin"/> 是单元音频区间的来源（E-8）：自然断句为 <c>ServerSentenceEnd</c>，
+    /// 10s 截断为 <c>ForcedTruncation</c>，停止冲刷为 <c>StopFlush</c>；被拆成多句时统一记为 <c>SplitShare</c>
+    /// （此时每句的 <c>PcmEnd</c> 是按字数分摊的估计值，SL 不代表真实延迟）。
     /// </summary>
-    private void EmitUnit(string text, int sentenceId, bool forced, double endMs, bool splitSentences = false)
+    private void EmitUnit(string text, int sentenceId, double endMs, SegmentAudioOrigin origin, bool splitSentences = false)
     {
         double startMs;
         lock (_sync)
@@ -486,7 +493,7 @@ public sealed class EarlyCommitCoordinator : IAsyncDisposable
             return;
         }
 
-        if (forced)
+        if (origin is SegmentAudioOrigin.ForcedTruncation or SegmentAudioOrigin.StopFlush)
         {
             Interlocked.Increment(ref _forcedTruncations);
         }
@@ -508,6 +515,10 @@ public sealed class EarlyCommitCoordinator : IAsyncDisposable
         {
             totalWeight += Math.Max(1, piece.Length);
         }
+
+        var pieceOrigin = pieces.Count > 1 ? SegmentAudioOrigin.SplitShare : origin;
+        var forced = pieceOrigin is not SegmentAudioOrigin.LocalVad
+            and not SegmentAudioOrigin.ServerSentenceEnd;
 
         var span = endMs - startMs;
         var cursor = startMs;
@@ -532,7 +543,8 @@ public sealed class EarlyCommitCoordinator : IAsyncDisposable
                     TimeSpan.FromMilliseconds(pieceStart),
                     TimeSpan.FromMilliseconds(pieceEnd),
                     _clock(),
-                    forced));
+                    forced,
+                    pieceOrigin));
             }
             catch (Exception ex)
             {
