@@ -71,9 +71,11 @@ public sealed class Segment
 
     /// <summary>
     /// 回声抑制命中方案（E-9）：仅 <see cref="SegmentDropReason.EchoSuppressed"/> 丢弃时非空，
-    /// 由调度器用同一次 <see cref="EchoDecision"/> 写入一次。
+    /// 由调度器用同一次 <see cref="EchoDecision"/> 写入一次；对外只读，只能经 <see cref="MarkEchoStrategy"/> 写。
     /// </summary>
-    public EchoSuppressionStrategy? EchoStrategy { get; private set; }
+    public EchoSuppressionStrategy? EchoStrategy => _echoStrategy;
+
+    private EchoSuppressionStrategy? _echoStrategy;
 
     public SegmentState State { get; private set; } = SegmentState.Captured;
 
@@ -191,12 +193,12 @@ public sealed class Segment
                 $"段 {Id} 当前为 {State}（{DropReason}），只有回声抑制丢弃的段可以记录命中方案。");
         }
 
-        if (EchoStrategy is not null)
+        if (_echoStrategy is not null)
         {
             throw new InvalidOperationException($"段 {Id} 已记录过回声抑制命中方案。");
         }
 
-        EchoStrategy = strategy;
+        _echoStrategy = strategy;
     }
 
     /// <summary>记录合成首帧到达时刻；仅合成中、且只能记录一次。</summary>
