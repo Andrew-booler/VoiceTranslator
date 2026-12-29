@@ -185,11 +185,51 @@ public sealed class Fr702RecomputeContractTests
     {
         var zeroMeasurement = JsonlRunner.Run(RepoPaths.TestData(ContractFixtures.Basis));
         zeroMeasurement.AssertPass("E-6：0ms 是合法测量值，不能被当成缺失");
-        Assert.Equal(0, zeroMeasurement.Report!["recomputed"]!["metrics"]!["playStart"]!["minMs"]!.GetValue<int>());
+        Assert.Equal(0, zeroMeasurement.Report!["recomputed"]!["metrics"]!["mt"]!["minMs"]!.GetValue<int>());
 
         var noSamples = JsonlRunner.Run(RepoPaths.TestData(ContractFixtures.NonPlayback));
         noSamples.AssertPass("E-6：n=0 时测量值必须是 null");
         Assert.Null(noSamples.Report!["recomputed"]!["metrics"]!["sl"]!["p50ms"]);
+    }
+
+    [Fact]
+    [Trait("contract", "C-3")]
+    public void C3_无丢弃但可产样指标缺打点时_F702_判_FAIL()
+    {
+        var result = JsonlRunner.Run(RepoPaths.TestData(ContractFixtures.CoverageDefect));
+
+        result.AssertViolation(
+            "E-COVERAGE-C3",
+            "C-3：droppedSegments=0、指标在本模式可产样、ratio<0.9 → 只能是打点缺失，F702 必须 FAIL");
+        Assert.Empty(result.Report!["coverage"]!["c1"]!.AsArray());
+        var c3 = result.Report!["coverage"]!["c3"]!.AsArray()
+            .Select(item => item!.GetValue<string>())
+            .ToArray();
+        Assert.Equal(4, c3.Length);
+        Assert.Contains(c3, item => item.StartsWith("sl=", StringComparison.Ordinal));
+        Assert.Contains(c3, item => item.StartsWith("cf=", StringComparison.Ordinal));
+        Assert.Contains(c3, item => item.StartsWith("ttsFirstPacket=", StringComparison.Ordinal));
+        Assert.Contains(c3, item => item.StartsWith("playStart=", StringComparison.Ordinal));
+
+        var human = JsonlRunner.Run(
+            RepoPaths.TestData(ContractFixtures.CoverageDefect), json: false);
+        Assert.Contains("[C-3][FAIL]", human.Stdout);
+        Assert.Contains("数据完整性缺陷", human.Stdout);
+    }
+
+    [Fact]
+    [Trait("contract", "C-2")]
+    public void C2_不播报会话缺播放样本不算缺陷()
+    {
+        var result = JsonlRunner.Run(RepoPaths.TestData(ContractFixtures.NonPlayback));
+        result.AssertPass("C-2：不播报模式按 D-18 不产 SL/CF/TTS/Play 样本，不得据此判 FAIL");
+
+        var c2 = result.Report!["coverage"]!["c2"]!.AsArray()
+            .Select(item => item!.GetValue<string>())
+            .ToArray();
+        Assert.Equal(4, c2.Length);
+        Assert.Empty(result.Report!["coverage"]!["c1"]!.AsArray());
+        Assert.Empty(result.Report!["coverage"]!["c3"]!.AsArray());
     }
 
     [Fact]
