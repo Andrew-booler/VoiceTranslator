@@ -38,12 +38,7 @@ internal static class JsonlRunner
 {
     public static JsonlRunResult Run(string jsonlPath, string? tsvPath = null, bool json = true)
     {
-        var executable = Environment.GetEnvironmentVariable("VT_PYTHON");
-        if (string.IsNullOrWhiteSpace(executable))
-        {
-            executable = "python3";
-        }
-
+        var executable = PythonExecutable.Value;
         var startInfo = new ProcessStartInfo
         {
             FileName = executable,
@@ -87,5 +82,42 @@ internal static class JsonlRunner
         }
 
         return new JsonlRunResult(process.ExitCode, stdout, stderr, report);
+    }
+
+    /// <summary>VT_PYTHON 优先；否则依次探测 python3 / python（Windows 默认只有 python.exe）。</summary>
+    private static readonly Lazy<string> PythonExecutable = new(ResolvePython);
+
+    private static string ResolvePython()
+    {
+        var configured = Environment.GetEnvironmentVariable("VT_PYTHON");
+        if (!string.IsNullOrWhiteSpace(configured))
+        {
+            return configured;
+        }
+
+        foreach (var candidate in new[] { "python3", "python" })
+        {
+            try
+            {
+                using var probe = Process.Start(new ProcessStartInfo
+                {
+                    FileName = candidate,
+                    ArgumentList = { "--version" },
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                });
+                if (probe is not null && probe.WaitForExit(10_000) && probe.ExitCode == 0)
+                {
+                    return candidate;
+                }
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                // 该名字不存在，继续探测下一个。
+            }
+        }
+
+        return "python3";
     }
 }
