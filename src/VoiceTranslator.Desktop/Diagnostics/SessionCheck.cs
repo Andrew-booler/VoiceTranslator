@@ -1,10 +1,11 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Text;
 using VoiceTranslator.Core.Audio;
 using VoiceTranslator.Core.Configuration;
-using VoiceTranslator.Core.Eval;
 using VoiceTranslator.Core.Pipeline;
+using VoiceTranslator.Core.Presentation;
 using VoiceTranslator.Core.Providers;
 using VoiceTranslator.Core.Providers.Aliyun;
 using VoiceTranslator.Core.Providers.Stub;
@@ -30,7 +31,7 @@ internal static class SessionCheck
 
     public static async Task<int> RunAsync(AppConfiguration configuration, string[] args)
     {
-        var (seconds, real, mute, silent, system, app, ducking) = ParseArguments(args);
+        var (seconds, real, mute, silent, system, app, ducking, exportDirectory) = ParseArguments(args);
         var sessionConfiguration = configuration;
         if (system && app is null)
         {
@@ -175,7 +176,10 @@ internal static class SessionCheck
             }
         }
 
+        // 墙钟开始时刻只用于 JSONL 的 startedAt（与日志/记录文件对齐），不参与任何延迟计算。
+        var startedAt = DateTimeOffset.Now;
         var session = new VoiceSession(configuration, recognizer, translator, synthesizers);
+
         var stopped = false;
         var samples = new List<MemorySample>();
         var memoryRunaway = false;
@@ -220,6 +224,12 @@ internal static class SessionCheck
         }
 
         Report(snapshot, samples, real, realRecognizer, synthesizers);
+
+        if (exportDirectory is not null && !TryExportLatencyJsonl(configuration, snapshot, startedAt, exportDirectory))
+        {
+            Console.WriteLine("[session] 结果：FAIL - JSONL 延迟导出失败（见上方原因）。");
+            return 1;
+        }
 
         return Check(snapshot, real, echoEnabled, silent, memoryRunaway) ? 0 : 1;
     }
@@ -312,15 +322,8 @@ internal static class SessionCheck
                           + $"；宽限 {snapshot.StopGraceElapsed.TotalSeconds:F2}s / 上限 {snapshot.StopGrace.TotalSeconds:F1}s；"
                           + $"因停止丢弃 {snapshot.StoppedDrops} 段（其中通道内未提交 {snapshot.UnsubmittedDropped} 段）");
 
-        var completed = snapshot.Segments
-            .Where(segment => segment.State == SegmentState.Completed && segment.Latency is not null)
-            .ToList();
-        if (completed.Count > 0)
-        {
-            var sl = completed.Select(segment => segment.Latency!.Value.TotalMilliseconds).ToList();
-            Console.WriteLine($"[session] SL：P50 {TextMetrics.Percentile(sl, 50):F0}ms / P95 {TextMetrics.Percentile(sl, 95):F0}ms"
-                              + $"（n={sl.Count}，仅 Completed 段；样本 <100 段，仅描述）");
-        }
+        var latencies = SessionLatencyExport.ProjectSegments(snapshot.Segments);
+        ReportLatency(SessionLatencyExport.Summarize(latencies, (int)snapshot.SubmittedSegments));
 
         if (realRecognizer is not null)
         {
@@ -356,6 +359,96 @@ internal static class SessionCheck
             Console.WriteLine($"[session] 内存：工作集首 {first.WorkingSet / 1048576.0:F1}MB → 末 {last.WorkingSet / 1048576.0:F1}MB，"
                               + $"峰值 {peak / 1048576.0:F1}MB，托管 首 {first.Managed / 1048576.0:F1}MB → 末 {last.Managed / 1048576.0:F1}MB；"
                               + $"采样 {samples.Count} 次");
+        }
+    }
+
+    /// <summary>
+    /// 延迟取证摘要（FR-702）：SL/CF/TL 段级指标、TTFTA 会话级指标与各阶段耗时，
+    /// 样本不足时只报 n 不报分位（不得把不足写成达标或未达标）。
+    /// </summary>
+    private static void ReportLatency(LatencySummary summary)
+    {
+        Console.WriteLine();
+        Console.WriteLine("[session] 延迟口径：SL/TL 的起点 PcmEnd 是服务端断句回推的估计值（系统性偏小）；"
+                          + "CF 两端都是本地单调打点；TTFTA 每会话 1 个样本（首个真正出声的段）");
+        PrintMetric("SL(估计)", SessionLatencyExport.KeySl, summary.SlEst, summary.Verdict);
+        PrintMetric("CF(送翻→首帧)", SessionLatencyExport.KeyCf, summary.CommitToFirstFrame, summary.Verdict);
+        PrintMetric("TL(估计)", SessionLatencyExport.KeyTtl, summary.TlEst, summary.Verdict);
+
+        Console.WriteLine(summary.Ttfta.N == 0
+            ? $"[session] TTFTA：样本不足（n=0，本次会话没有段送入输出设备；判定 {summary.Verdict[SessionLatencyExport.KeyTtfta]}）"
+            : $"[session] TTFTA：{summary.Ttfta.Ms}ms（段 {summary.Ttfta.SegmentId}，n=1；"
+              + $"充分度 {summary.Sufficiency[SessionLatencyExport.KeyTtfta]}，判定 {summary.Verdict[SessionLatencyExport.KeyTtfta]}）");
+
+        Console.WriteLine("[session] 阶段耗时（毫秒）："
+                          + $"mt {DescribeStage(summary.Mt)}；TTS 首包 {DescribeStage(summary.TtsFirstPacket)}；"
+                          + $"播放启动 {DescribeStage(summary.PlayStart)}；识别收尾 {DescribeStage(summary.AsrFinalize)}");
+
+        var coverage = summary.SampleCoverage;
+        Console.WriteLine("[session] 入样覆盖率（入样/提交）："
+                          + $"sl {coverage[SessionLatencyExport.KeySl].Sample}/{coverage[SessionLatencyExport.KeySl].Submitted}，"
+                          + $"cf {coverage[SessionLatencyExport.KeyCf].Sample}/{coverage[SessionLatencyExport.KeyCf].Submitted}，"
+                          + $"tl {coverage[SessionLatencyExport.KeyTtl].Sample}/{coverage[SessionLatencyExport.KeyTtl].Submitted}；"
+                          + $"丢弃分布 {DescribeDropBreakdown(summary.DropBreakdown)}；"
+                          + $"门槛 {summary.ThresholdProfile.Id}");
+    }
+
+    private static void PrintMetric(
+        string title,
+        string key,
+        LatencyMetricSummary metric,
+        IReadOnlyDictionary<string, string> verdict)
+    {
+        if (metric.N < SessionLatencyExport.DescriptiveSampleCount)
+        {
+            Console.WriteLine($"[session] {title}：样本不足（n={metric.N}），不作判定（{verdict[key]}）");
+            return;
+        }
+
+        Console.WriteLine($"[session] {title}：P50 {metric.P50Ms}ms / P95 {metric.P95Ms}ms"
+                          + $"（n={metric.N}，min {metric.MinMs}ms，max {metric.MaxMs}ms，>4s {metric.Over4s} 段；"
+                          + $"判定 {verdict[key]}）");
+    }
+
+    private static string DescribeStage(LatencyStageSummary stage) =>
+        stage.N == 0 ? "无样本" : $"n={stage.N} P50 {stage.P50Ms}ms / P95 {stage.P95Ms}ms";
+
+    private static string DescribeDropBreakdown(IReadOnlyDictionary<string, int> breakdown) =>
+        breakdown.Count == 0
+            ? "无"
+            : string.Join("，", breakdown.Select(pair => $"{pair.Key}={pair.Value}"));
+
+    /// <summary>诊断入口的 <c>--export</c>：把同一份 JSONL 写进指定目录（不写 TSV、不落别的文件）。</summary>
+    private static bool TryExportLatencyJsonl(
+        AppConfiguration configuration,
+        VoiceSessionSnapshot snapshot,
+        DateTimeOffset startedAt,
+        string directory)
+    {
+        try
+        {
+            var metadata = SessionLatencyExport.CreateMetadata(
+                configuration,
+                snapshot.SessionId,
+                startedAt,
+                snapshot.InputSource,
+                snapshot.CaptureDevice);
+            Directory.CreateDirectory(directory);
+            var path = Path.Combine(directory, SessionLatencyExport.FileNameFor(startedAt));
+            File.WriteAllText(
+                path,
+                SessionLatencyExport.BuildJsonl(metadata, snapshot.Segments, (int)snapshot.SubmittedSegments),
+                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            Console.WriteLine($"[session] JSONL 已导出：{path}");
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException
+                                       or UnauthorizedAccessException
+                                       or ArgumentException
+                                       or NotSupportedException)
+        {
+            Console.WriteLine($"[session] JSONL 导出失败：{ex.GetType().Name}: {ex.Message}");
+            return false;
         }
     }
 
@@ -434,7 +527,8 @@ internal static class SessionCheck
         return false;
     }
 
-    private static (int Seconds, bool Real, bool Mute, bool Silent, bool System, string? App, string? Ducking) ParseArguments(string[] args)
+    private static (int Seconds, bool Real, bool Mute, bool Silent, bool System, string? App, string? Ducking, string? Export)
+        ParseArguments(string[] args)
     {
         var seconds = 10;
         var real = false;
@@ -443,6 +537,7 @@ internal static class SessionCheck
         var system = false;
         string? app = null;
         string? ducking = null;
+        string? export = null;
 
         for (var index = 1; index < args.Length; index++)
         {
@@ -471,6 +566,11 @@ internal static class SessionCheck
                 // 诊断用：强制指定应用音源（FR-106），目标进程由 --play-beeps 等入口充当。
                 app = args[++index];
             }
+            else if (argument.Equals("--export", StringComparison.OrdinalIgnoreCase) && index + 1 < args.Length)
+            {
+                // FR-702：把本次会话的逐段 JSONL 写进该目录，供独立复算；不给则只打印摘要。
+                export = args[++index];
+            }
             else if (argument.Equals("--ducking", StringComparison.OrdinalIgnoreCase) && index + 1 < args.Length)
             {
                 // 诊断用：覆盖 audio.output.ducking（off / duck / mute），取证原声处理的作用对象。
@@ -483,7 +583,7 @@ internal static class SessionCheck
             }
         }
 
-        return (seconds, real, mute, silent, system, app, ducking);
+        return (seconds, real, mute, silent, system, app, ducking, export);
     }
 
     private static Uri ResolveEndpoint(string endpoint, Uri fallback) =>

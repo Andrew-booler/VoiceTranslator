@@ -147,12 +147,22 @@
                                    VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" TextWrapping="Wrap" />
 
                         <TextBlock Grid.Row="5" Grid.Column="0" Text="运行日志" VerticalAlignment="Center" />
-                        <CheckBox Grid.Row="5" Grid.Column="1"
-                                  Content="记录运行日志（排查问题时打开）"
-                                  IsChecked="{Binding DebugLoggingEnabled, Mode=TwoWay}" />
-                        <TextBlock Grid.Row="5" Grid.Column="2"
-                                   Text="日志写在软件目录的 logs 文件夹，最多占 10MB；保存后下次启动程序生效。日志里不会出现密钥"
-                                   VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" TextWrapping="Wrap" />
+                        <StackPanel Grid.Row="5" Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <CheckBox Content="记录运行日志（排查问题时打开）"
+                                      IsChecked="{Binding DebugLoggingEnabled, Mode=TwoWay}" />
+                            <Button x:Name="OpenLogFolderButton"
+                                    Content="打开日志文件夹"
+                                    Command="{Binding OpenLogFolderCommand}" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="5" Grid.Column="2" Spacing="2" VerticalAlignment="Center">
+                            <TextBlock Text="日志写在软件目录的 logs 文件夹，最多占 10MB；保存后下次启动程序生效。日志里不会出现密钥"
+                                       VerticalAlignment="Center" FontSize="12" Foreground="#FF9A9A9A" TextWrapping="Wrap" />
+                            <TextBlock Text="{Binding LogFolderHint}"
+                                       FontSize="12" Foreground="#FF9A9A9A" TextWrapping="Wrap" />
+                            <TextBlock Text="{Binding LogFolderErrorText}"
+                                       IsVisible="{Binding HasLogFolderError}"
+                                       FontSize="12" Foreground="#FFFF8A8A" TextWrapping="Wrap" />
+                        </StackPanel>
                     </Grid>
                 </StackPanel>
             </StackPanel>

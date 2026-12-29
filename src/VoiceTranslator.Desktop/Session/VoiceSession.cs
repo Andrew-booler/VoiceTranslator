@@ -16,6 +16,9 @@ namespace VoiceTranslator.Desktop.Session;
 /// </summary>
 internal sealed record VoiceSessionSnapshot
 {
+    /// <summary>会话标识（session-时间戳-进程号）：日志、JSONL 与记录文件名同源（FR-702）。</summary>
+    public string SessionId { get; init; } = string.Empty;
+
     public string InputSource { get; init; } = string.Empty;
 
     public string CaptureDevice { get; init; } = string.Empty;
@@ -962,6 +965,7 @@ internal sealed class VoiceSession : IAsyncDisposable
 
         return new VoiceSessionSnapshot
         {
+            SessionId = _sessionId,
             InputSource = _configuration.Audio.Input.Source.ToLowerInvariant() switch
             {
                 "microphone" => "麦克风（WASAPI Capture）",

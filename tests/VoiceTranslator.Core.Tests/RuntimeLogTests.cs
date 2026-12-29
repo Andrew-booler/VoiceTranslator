@@ -101,6 +101,43 @@ public sealed class LogDirectoryResolverTests
         Assert.Null(directory);
         Assert.True(fellBack);
     }
+
+    [Fact]
+    public void FindExistingDirectory_Returns_Existing_Software_Directory_Without_Touching_Fallback()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "vt-logdir-" + Guid.NewGuid().ToString("N"));
+        var primary = Path.Combine(root, LogDirectoryResolver.FolderName);
+        var fallback = Path.Combine(root, "fallback");
+        Directory.CreateDirectory(primary);
+        try
+        {
+            Assert.Equal(primary, LogDirectoryResolver.FindExistingDirectory(root, fallback));
+            Assert.False(Directory.Exists(fallback)); // 只读查找：不探测写、不建回退目录
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void FindExistingDirectory_Does_Not_Create_Directory_When_Missing()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "vt-logdir-" + Guid.NewGuid().ToString("N"));
+        var primary = Path.Combine(root, LogDirectoryResolver.FolderName);
+        var fallback = Path.Combine(root, "fallback");
+        Directory.CreateDirectory(root);
+        try
+        {
+            Assert.Null(LogDirectoryResolver.FindExistingDirectory(root, fallback));
+            Assert.False(Directory.Exists(primary));
+            Assert.False(Directory.Exists(fallback));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
 }
 
 public sealed class RollingFileLogSinkTests : IDisposable
