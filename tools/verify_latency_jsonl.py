@@ -7,7 +7,9 @@
   * §2.4/§2.5：样本量、覆盖率、最近秩分位；
   * §10 E-1～E-11（2026-12-29 勘误）：文件名/sessionId 规则、派生字段必出、
     verdict 真值表、sampleCoverage 分母与 ratio、ducking 三值、n=0 取值、
-    AudioOrigin→pcmEndBasis 映射、echoStrategy、metrics 八键结构、停止时整份写。
+    AudioOrigin→pcmEndBasis 映射、echoStrategy、metrics 八键结构、停止时整份写；
+  * §10.4 C-1～C-3（E-4 收窄）：C-1 有丢弃段须并列原因；C-2 模式不可产样不算缺陷；
+    C-3 无丢弃却缺打点 → 数据完整性缺陷，F702 判 FAIL 并单列。
 
 文件里的派生字段与 summary 全部被忽略，指标一律由原始打点重算，因此可用于独立复核实现。
 
@@ -150,6 +152,13 @@ VERDICT_STATES = {"pass", "fail", "insufficient-samples", "not-adjudicated"}
 MIN_P50_SAMPLES = 30
 MIN_ACCEPTANCE_SAMPLES = 100
 COVERAGE_ALERT = 0.90
+
+# C-2：两种模式都能产样的段级指标；其余 4 个需要 firstPlaybackFrameSubmittedAtMs（仅播报模式）。
+PRODUCIBLE_BOTH = {"tl", "mt", "asrFinalize"}
+
+
+def producible_in_mode(key: str, speak: bool) -> bool:
+    return speak or key in PRODUCIBLE_BOTH
 
 SESSION_ID_RE = re.compile(r"^session-\d{8}-\d{6}-\d+$")
 STEM_RE = re.compile(r"^session-\d{8}-\d{6}$")
@@ -667,11 +676,14 @@ def check_coverage(
     submitted: int,
     dropped: int,
     drop_breakdown: dict[str, Any],
+    speak: bool,
     report: Report,
-) -> None:
+) -> dict[str, list[str]]:
+    """按 §10.4 的 C-1/C-2/C-3 判定覆盖率；返回三类的指标清单供报告单列。"""
+    result: dict[str, list[str]] = {"c1": [], "c2": [], "c3": []}
     if not isinstance(coverage, dict):
         report.error("E-COVERAGE", "summary.sampleCoverage 必须是对象")
-        return
+        return result
 
     expected_keys = list(SEGMENT_METRICS)
     for key in expected_keys:
@@ -682,7 +694,6 @@ def check_coverage(
             code = "E-MIGRATION" if key in LEGACY_COVERAGE_KEYS else "E-COVERAGE"
             report.error(code, f"sampleCoverage 出现契约外键 {key}；E-10 只允许 {expected_keys}")
 
-    low: list[str] = []
     for key in expected_keys:
         item = coverage.get(key)
         if not isinstance(item, dict):
@@ -710,30 +721,43 @@ def check_coverage(
                 "E-COVERAGE",
                 f"sampleCoverage.{key}.ratio 应为 {expected_ratio:.4f}，实际 {actual_ratio!r}",
             )
-        if expected_ratio is not None and expected_ratio < COVERAGE_ALERT:
-            low.append(f"{key}={sample}/{submitted}")
 
-    # E-4/D-19：覆盖率 <90% 且确实存在丢弃段时，summary 必须并列非空丢弃原因分布。
-    if low and dropped > 0:
-        if not drop_breakdown:
+        # C-2：模式不可产样 → 只标注，不作为告警或失败依据（F702-4 不得因此加严）。
+        if not producible_in_mode(key, speak):
+            result["c2"].append(f"{key}={item.get('sample')}/{submitted}")
+            continue
+        if expected_ratio is None or expected_ratio >= COVERAGE_ALERT:
+            continue
+
+        if dropped > 0:
+            # C-1：存在丢弃段 → 必须并列非空丢弃原因分布。
+            result["c1"].append(f"{key}={sample}/{submitted}")
+        else:
+            # C-3：无丢弃却缺样 → 只能是该写的打点没写，数据完整性缺陷，F702 判 FAIL。
+            result["c3"].append(f"{key}={sample}/{submitted}")
             report.error(
-                "E-COVERAGE",
-                "入样覆盖率 <90% 且存在丢弃段，但 dropBreakdown 为空；按 D-19/E-4 必须并列丢弃原因（"
-                + ", ".join(low)
-                + "）",
+                "E-COVERAGE-C3",
+                f"C-3 数据完整性缺陷：{key} 在本模式下可产样，ratio={expected_ratio:.3f}<{COVERAGE_ALERT} 且 "
+                f"droppedSegments=0；不存在丢弃偏差，只能是打点缺失，F702 判 FAIL（{sample}/{submitted}）",
             )
-    elif low:
-        report.warn(
-            "W-COVERAGE",
-            "入样覆盖率 <90% 但无丢弃段，缺口来自模式/路径（如不播报、逐段识别）；不得把该覆盖率读成丢弃偏差（"
-            + ", ".join(low)
+
+    if result["c1"] and not drop_breakdown:
+        report.error(
+            "E-COVERAGE",
+            "C-1：存在丢弃段且可产样指标覆盖率 <90%，但 dropBreakdown 为空；必须并列丢弃原因（"
+            + ", ".join(result["c1"])
             + "）",
         )
+    return result
 
 
 def check_summary(
-    summary: dict[str, Any], segments: list[dict[str, Any]], recomputed: dict[str, Any], report: Report
-) -> None:
+    summary: dict[str, Any],
+    segments: list[dict[str, Any]],
+    recomputed: dict[str, Any],
+    report: Report,
+    speak: bool,
+) -> dict[str, list[str]]:
     check_keys(summary, SUMMARY_ORDER, "summary", report)
     check_field_order(summary, SUMMARY_ORDER, "summary", report)
     if summary.get("type") != "summary":
@@ -794,12 +818,13 @@ def check_summary(
     if "ttfta" in metrics:
         check_metric_stats(metrics["ttfta"], "ttfta", recomputed["ttfta"], report)
 
-    check_coverage(
+    coverage_info = check_coverage(
         summary.get("sampleCoverage"),
         recomputed,
         counts["submittedSegments"],
         counts["droppedSegments"],
         drop_breakdown,
+        speak,
         report,
     )
 
@@ -894,6 +919,8 @@ def check_summary(
     for key in verdict:
         if key not in METRIC_KEYS:
             report.error("E-VERDICT", f"summary.verdict 出现契约外键 {key}")
+
+    return coverage_info
 
 
 def recompute(segments: list[dict[str, Any]]) -> dict[str, Any]:
@@ -1103,8 +1130,12 @@ def validate(path: Path, tsv_path: Path | None) -> tuple[Report, dict[str, Any]]
     computed = recompute(segments)
     result["recomputed"] = computed
 
+    config = records[0].get("config")
+    speak = isinstance(config, dict) and config.get("speak") is True
+    result["speak"] = speak
+
     if summaries:
-        check_summary(summaries[0], segments, computed, report)
+        result["coverage"] = check_summary(summaries[0], segments, computed, report, speak)
 
     check_file_name(path, session_id, report)
 
@@ -1143,16 +1174,21 @@ def print_human(result: dict[str, Any]) -> None:
             )
         breakdown = computed["dropBreakdown"]
         print(f"丢弃原因分布：{breakdown if breakdown else '{}（无丢弃段）'}")
-        any_low = any(
-            (item.get("coverage") is not None and item["coverage"] < COVERAGE_ALERT)
-            for key, item in computed["metrics"].items()
-        )
-        if any_low and computed["counts"]["dropped"] > 0:
+        coverage_info = result.get("coverage") or {}
+        c1 = coverage_info.get("c1") or []
+        c2 = coverage_info.get("c2") or []
+        c3 = coverage_info.get("c3") or []
+        if c2:
             print(
-                "[注意] 存在段级指标覆盖率 <90% 且有丢弃段：引用 P50/P95 必须并列上述丢弃原因（D-19/E-4）"
+                "[C-2] 该指标本期无样本（模式原因：" + ("不播报" if not result.get("speak", True) else "模式不可产样")
+                + "）：" + ", ".join(c2) + "；不算缺陷，不据此判 FAIL"
             )
-        elif any_low:
-            print("[注意] 覆盖率 <90% 但无丢弃段，缺口来自模式/路径，不得读成丢弃偏差")
+        if c1:
+            print("[C-1] 存在丢弃段且覆盖率 <90%：引用 P50/P95 必须并列上述丢弃原因（D-19/E-4）：" + ", ".join(c1))
+        if c3:
+            print(
+                "[C-3][FAIL] 数据完整性缺陷（无丢弃段却缺打点），F702 判 FAIL，必须单列：" + ", ".join(c3)
+            )
 
     print("结论：" + ("通过" if result.get("ok") else "存在契约违规"))
     print(f"error={len(result.get('errors', []))} warning={len(result.get('warnings', []))}")

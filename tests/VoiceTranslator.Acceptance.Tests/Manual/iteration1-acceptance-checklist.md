@@ -128,7 +128,10 @@ python tools\verify_latency_jsonl.py "$env:APPDATA\VoiceTranslator\records\sessi
   - E-1：文件名 = sessionId 去 `-<pid>`；脚本报 `E-FILENAME`/`E-SESSION-ID` 即不通过。
   - E-2：9 个派生字段都在（值可为 null）；`slEstMs=null` 时 `over4s` 必须是 null。
   - E-3：`verdict.cf` 必须是 `not-adjudicated`（无论 n）；`sl` 在 n<30 时 `insufficient-samples`；`ttfta` 未满 100 会话时 `insufficient-samples`。
-  - E-4：`sampleCoverage.*.submitted` = `submittedSegments`，且 `ratio = sample/submitted`；覆盖率 <90% 且有丢弃段时必须并列 `dropBreakdown`。
+  - E-4/C-1～C-3：`sampleCoverage.*.submitted` = `submittedSegments`，且 `ratio = sample/submitted`；
+    - C-1：有丢弃段且可产样指标 ratio<0.9 → 必须并列非空 `dropBreakdown`；
+    - C-2：模式不可产样的指标（不播报：`sl/cf/ttsFirstPacket/playStart`）缺样本不算缺陷，不判 FAIL；
+    - C-3：无丢弃段、本模式可产样、ratio<0.9 → **数据完整性缺陷，F702 判 FAIL**，报告 `[C-3][FAIL]` 单列（典型：Completed 段缺播放打点，覆盖率看起来 100%）。
   - E-5：`config.ducking` ∈ `off/duck/mute`。
   - E-6：n=0 的 `p50/p95/min/max` 为 null（不是 0）；n>0 的 0ms 是合法测量值。
   - E-8：`pcmEndBasis` 与 `forcedTruncation` 满足不变式（5 种来源）。
@@ -163,6 +166,9 @@ python tools\verify_latency_jsonl.py "$env:APPDATA\VoiceTranslator\records\sessi
 | E-8 | AudioOrigin→pcmEndBasis | 自动（数据层 + 只读字段探针） | | | |
 | E-9 | echoStrategy 仅回声段 | 自动（数据层 + 只读字段探针） | | | |
 | E-10 | metrics 八键结构/迁移 | 自动 | | | |
+| C-1 | 有丢弃 + 低覆盖须并列原因 | 自动 | | | |
+| C-2 | 模式不可产样不算缺陷 | 自动 | | | |
+| C-3 | 无丢弃却缺打点 → FAIL 单列 | 自动 | | | 需真实会话再复核 |
 
 ## 5. 判定规则
 

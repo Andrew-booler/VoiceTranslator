@@ -13,6 +13,8 @@ internal static class ContractFixtures
     public const string Playback = "session-20261229-101500.latency.jsonl";
     public const string NonPlayback = "session-20261229-110000.latency.jsonl";
     public const string Basis = "session-20261229-121500.latency.jsonl";
+    /// <summary>C-3 夹具：播报模式、无丢弃，但第 2 段 Completed 缺播放打点（该写的没写）。</summary>
+    public const string CoverageDefect = "session-20261229-131500.latency.jsonl";
 
     public static string Read(string fileName) =>
         File.ReadAllText(RepoPaths.TestData(fileName), Encoding.UTF8);
