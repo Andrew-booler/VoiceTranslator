@@ -31,6 +31,8 @@ public partial class SettingsWindow : Window
             _viewModel = viewModel;
             viewModel.PropertyChanged += OnViewModelPropertyChanged;
             viewModel.RestartRequired += OnRestartRequired;
+            // 每次打开都按「本次进程是否启用日志 + 目录是否存在」重算按钮与文案（FR-701）。
+            viewModel.RefreshLogFolderState();
         }
     }
 

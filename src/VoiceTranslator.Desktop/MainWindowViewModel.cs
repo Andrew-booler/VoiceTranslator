@@ -35,6 +35,12 @@ public partial class MainWindowViewModel : ObservableObject
     /// <summary>上次成功写入用户配置的日志开关值：用于判断本次保存是否改动了「需要重启才生效」的项。</summary>
     private bool _persistedDebug;
 
+    /// <summary>本次会话启动时的配置快照（FR-702 的 <c>config</c> 记录按会话生效值写，不跟界面后来改动）。</summary>
+    private AppConfiguration? _sessionConfiguration;
+
+    /// <summary>最近一次写出的 JSONL 延迟取证文件路径（与 TSV 同前缀，导出时一起复制）。</summary>
+    private string? _lastLatencyRecordPath;
+
     [ObservableProperty]
     private bool _isRunning;
 
@@ -145,6 +151,21 @@ public partial class MainWindowViewModel : ObservableObject
     /// <summary>设置窗口「高级（一般不用改）」是否展开（用复选框控制，避免嵌套折叠面板点不开）。</summary>
     [ObservableProperty]
     private bool _showAdvancedSettings;
+
+    /// <summary>设置窗口「运行日志」行下方的目录状态文案（FR-701）：随日志开关与目录是否存在变化。</summary>
+    [ObservableProperty]
+    private string _logFolderHint = string.Empty;
+
+    /// <summary>「打开日志文件夹」按钮是否可用：未启用日志且目录不存在时置灰（FR-701 状态 4）。</summary>
+    [ObservableProperty]
+    private bool _canOpenLogFolder;
+
+    /// <summary>打开日志文件夹失败的原因（设置窗口提示行红字，FR-701 状态 6）。</summary>
+    [ObservableProperty]
+    private string _logFolderErrorText = string.Empty;
+
+    [ObservableProperty]
+    private bool _hasLogFolderError;
 
     /// <summary>设置窗口里新填的识别密钥。初始为空：已保存的密钥不回显明文（NFR-08）。</summary>
     [ObservableProperty]
@@ -258,6 +279,7 @@ public partial class MainWindowViewModel : ObservableObject
 
         _initialized = true;
         RefreshSubtitlePlaceholder();
+        RefreshLogFolderState();
     }
 
     public IReadOnlyList<ChoiceOption> InputSourceOptions { get; }
@@ -382,7 +404,19 @@ public partial class MainWindowViewModel : ObservableObject
 
     partial void OnTtsApiKeyInputChanged(string value) => MarkSettingsChanged();
 
-    partial void OnDebugLoggingEnabledChanged(bool value) => MarkSettingsChanged();
+    partial void OnDebugLoggingEnabledChanged(bool value)
+    {
+        MarkSettingsChanged();
+        RefreshLogFolderState();
+    }
+
+    partial void OnShowAdvancedSettingsChanged(bool value)
+    {
+        if (value)
+        {
+            RefreshLogFolderState();
+        }
+    }
 
     /// <summary>设置改动即提示「未保存」：保存按钮常驻可点，避免以为改完就生效。</summary>
     private void MarkSettingsChanged()
@@ -492,6 +526,8 @@ public partial class MainWindowViewModel : ObservableObject
             _sessionStartedAt = DateTimeOffset.Now;
             _sessionLogActive = sessionConfiguration.Ui.SessionLog;
             _sessionSpeak = sessionConfiguration.Audio.Output.Speak;
+            _sessionConfiguration = sessionConfiguration;
+            _lastLatencyRecordPath = null;
             HasMuteHint = false;
             HasSessionSummary = false;
             SessionSummaryText = string.Empty;
@@ -605,7 +641,79 @@ public partial class MainWindowViewModel : ObservableObject
         }
     }
 
+    /// <summary>
+    /// FR-701：打开运行日志所在目录。启用日志时路径只有 <see cref="RuntimeLog.LogDirectory"/> 一个来源；
+    /// 未启用时只查「已存在的目录」（<see cref="LogDirectoryResolver.FindExistingDirectory"/> 不建目录、不探测写）。
+    /// </summary>
+    [RelayCommand(CanExecute = nameof(CanOpenLogFolder))]
+    private void OpenLogFolder()
+    {
+        HasLogFolderError = false;
+        LogFolderErrorText = string.Empty;
+
+        var directory = ResolveLogDirectory();
+        if (directory is null || !Directory.Exists(directory))
+        {
+            // 状态 2：已启用但目录在运行中被删——只提示，不启动进程、不重建目录。
+            LogFolderErrorText = directory is null
+                ? "日志文件夹不存在：打开上面的运行日志开关并重启后，日志会写在这里"
+                : $"日志文件夹已被删除或无法访问：{directory}";
+            HasLogFolderError = true;
+            SetAlert(LogFolderErrorText);
+            RefreshLogFolderState();
+            return;
+        }
+
+        if (TryRevealInExplorer(directory) is { } error)
+        {
+            LogFolderErrorText = $"打开日志文件夹失败：{error}";
+            HasLogFolderError = true;
+            SetAlert(LogFolderErrorText);
+        }
+    }
+
+    /// <summary>
+    /// 按「本次进程是否启用日志」与「目录是否存在」刷新按钮可用性与提示文案（FR-701 六态行为表）。
+    /// 未启用日志时只做 <see cref="Directory.Exists"/> 判定，不建目录、不写探测文件。
+    /// </summary>
+    public void RefreshLogFolderState()
+    {
+        var activeDirectory = RuntimeLog.LogDirectory;
+        var directory = activeDirectory
+                        ?? LogDirectoryResolver.FindExistingDirectory(
+                            AppContext.BaseDirectory,
+                            LogDirectoryResolver.DefaultFallbackDirectory);
+        var exists = directory is not null && Directory.Exists(directory);
+
+        CanOpenLogFolder = activeDirectory is not null || exists;
+        LogFolderHint = activeDirectory switch
+        {
+            not null when exists => "日志在软件目录的 logs 文件夹，最多占 10MB；日志里不会出现密钥",
+            not null => $"日志文件夹已被删除或无法访问：{directory}",
+            // 开关已改为开但本次进程还没启用日志（刚保存未重启）：先说清「重启后生效」。
+            null when DebugLoggingEnabled => "已打开日志开关，重启程序后生效",
+            null when exists => "当前没有记录日志（上面的开关关着）；里面是上一次留下的记录",
+            _ => "打开上面的运行日志开关并重启后，日志会写在这里",
+        };
+    }
+
+    /// <summary>启用日志时只认进程实际使用的目录；未启用时只找已存在的目录（不推导、不创建）。</summary>
+    private static string? ResolveLogDirectory() =>
+        RuntimeLog.LogDirectory
+        ?? LogDirectoryResolver.FindExistingDirectory(
+            AppContext.BaseDirectory,
+            LogDirectoryResolver.DefaultFallbackDirectory);
+
     private void RevealInExplorer(string path)
+    {
+        if (TryRevealInExplorer(path) is { } error)
+        {
+            SetAlert($"打开文件夹失败：{error}");
+        }
+    }
+
+    /// <summary>打开资源管理器并选中路径；返回失败原因（成功为 null），不抛异常。</summary>
+    private static string? TryRevealInExplorer(string path)
     {
         try
         {
@@ -614,10 +722,11 @@ public partial class MainWindowViewModel : ObservableObject
             {
                 UseShellExecute = true,
             });
+            return null;
         }
         catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or IOException)
         {
-            SetAlert($"打开文件夹失败：{ex.Message}");
+            return ex.Message;
         }
     }
 
@@ -1079,7 +1188,10 @@ public partial class MainWindowViewModel : ObservableObject
         return $"还缺这些密钥（{string.Join("、", missing)}）：点「设置」填入并保存即可开始会话（也支持用环境变量提供）。";
     }
 
-    /// <summary>停止时按配置写会话记录（FR-506）：一行一段的文本文件；关闭时不产生任何文件。返回写入路径。</summary>
+    /// <summary>
+    /// 停止时按配置写会话记录（FR-506）：一行一段的 TSV 与同前缀的逐段 JSONL（FR-702）；
+    /// 关闭时不产生任何文件，0 段也不写空文件。
+    /// </summary>
     private string? TryWriteSessionRecord(VoiceSessionSnapshot snapshot)
     {
         if (!_sessionLogActive)
@@ -1107,10 +1219,28 @@ public partial class MainWindowViewModel : ObservableObject
                 snapshot.InputSource,
                 _configuration.Ui.SourceLanguage.ToConfigurationValue(),
                 snapshot.CaptureDevice);
+            var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
             File.WriteAllText(
                 path,
                 SessionRecordFormatter.ToTsv(metadata, snapshot.SegmentSummaries),
-                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                utf8NoBom);
+
+            // FR-702：同样的段打点再写一份 JSONL（session / segment / summary），供口径取证与独立复算。
+            var latencyPath = Path.Combine(directory, SessionLatencyExport.FileNameFor(_sessionStartedAt));
+            var latencyMetadata = SessionLatencyExport.CreateMetadata(
+                _sessionConfiguration ?? _configuration,
+                snapshot.SessionId,
+                _sessionStartedAt,
+                snapshot.InputSource,
+                snapshot.CaptureDevice);
+            File.WriteAllText(
+                latencyPath,
+                SessionLatencyExport.BuildJsonl(
+                    latencyMetadata,
+                    snapshot.Segments,
+                    (int)snapshot.SubmittedSegments),
+                utf8NoBom);
+            _lastLatencyRecordPath = latencyPath;
 
             LastRecordPath = path;
             HasRecord = true;
@@ -1125,7 +1255,7 @@ public partial class MainWindowViewModel : ObservableObject
         }
     }
 
-    /// <summary>把最近一次会话记录复制到用户选择的位置（导出按钮调用）。</summary>
+    /// <summary>把最近一次会话记录复制到用户选择的位置（导出按钮调用）：TSV 与同前缀 JSONL 一起复制。</summary>
     public void ExportRecordTo(string destination)
     {
         if (LastRecordPath is not { } source)
@@ -1136,6 +1266,15 @@ public partial class MainWindowViewModel : ObservableObject
         try
         {
             File.Copy(source, destination, overwrite: true);
+
+            if (_lastLatencyRecordPath is { } latencySource && File.Exists(latencySource))
+            {
+                var latencyDestination = Path.Combine(
+                    Path.GetDirectoryName(destination) ?? string.Empty,
+                    Path.GetFileNameWithoutExtension(destination) + ".latency.jsonl");
+                File.Copy(latencySource, latencyDestination, overwrite: true);
+            }
+
             SettingsHint = $"会话记录已导出：{destination}";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

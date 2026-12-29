@@ -36,6 +36,24 @@ public static class LogDirectoryResolver
         return probe(fallbackDirectory) ? (fallbackDirectory, true) : (null, true);
     }
 
+    /// <summary>
+    /// 只读查找「已经存在」的日志目录（FR-701）：优先软件目录下的 <c>logs</c>，其次回退目录；
+    /// 都不存在时返回 null。**不建目录、不做写探测**——未启用日志时界面只允许看，不允许有副作用。
+    /// </summary>
+    public static string? FindExistingDirectory(string baseDirectory, string fallbackDirectory)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(baseDirectory);
+        ArgumentException.ThrowIfNullOrWhiteSpace(fallbackDirectory);
+
+        var primary = Path.Combine(baseDirectory, FolderName);
+        if (Directory.Exists(primary))
+        {
+            return primary;
+        }
+
+        return Directory.Exists(fallbackDirectory) ? fallbackDirectory : null;
+    }
+
     /// <summary>真实写探测：建目录、写一个临时文件、删掉；任何失败都视为不可写。</summary>
     public static bool CanWrite(string directory)
     {
