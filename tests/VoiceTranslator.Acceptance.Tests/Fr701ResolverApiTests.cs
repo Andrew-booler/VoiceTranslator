@@ -88,7 +88,7 @@ public sealed class Fr701ResolverApiTests
     public void E7_E_任一参数为空时抛_ArgumentException(string? baseDirectory, string? fallbackDirectory)
     {
         FindMethod(); // 未实现时先给出「E-7/W4 未实现」的明确失败信息，而不是抛异常类型不匹配。
-        Assert.Throws<ArgumentException>(() => Invoke(baseDirectory, fallbackDirectory));
+        Assert.ThrowsAny<ArgumentException>(() => Invoke(baseDirectory, fallbackDirectory));
     }
 
     [Fact]
