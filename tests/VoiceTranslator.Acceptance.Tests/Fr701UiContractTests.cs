@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using VoiceTranslator.Acceptance.Tests.Infrastructure;
 
@@ -38,8 +39,36 @@ public sealed class Fr701UiContractTests
                 element.Name.LocalName == "TextBlock" &&
                 (string?)element.Attribute("Text") == "运行日志");
         Assert.NotNull(logRowLabel);
-        Assert.Equal((string?)logRowLabel!.Attribute("Grid.Row"), (string?)button.Attribute("Grid.Row"));
-        Assert.Contains(logRowLabel.Parent, button.Ancestors());
+
+        // 契约只要求「与运行日志同一视觉行」，不限定按钮自身挂 Grid.Row：
+        // 按钮可能在行内的 StackPanel 里。因此比较两者最近的 Grid 归属与所在行。
+        var buttonPlacement = GridPlacement(button);
+        var labelPlacement = GridPlacement(logRowLabel!);
+        Assert.True(buttonPlacement.HasValue, "按钮必须位于 Grid 布局内（F701-1）");
+        Assert.True(labelPlacement.HasValue, "「运行日志」必须位于 Grid 布局内（F701-1）");
+        Assert.Same(buttonPlacement!.Value.Grid, labelPlacement!.Value.Grid);
+        Assert.Equal(
+            (string?)labelPlacement.Value.RowOwner.Attribute("Grid.Row"),
+            (string?)buttonPlacement.Value.RowOwner.Attribute("Grid.Row"));
+    }
+
+    /// <summary>
+    /// 找到元素最近的 Grid 祖先，并返回该 Grid 的直接子元素（决定 Grid.Row 的那一层）。
+    /// </summary>
+    private static (XElement Grid, XElement RowOwner)? GridPlacement(XElement element)
+    {
+        var rowOwner = element;
+        for (var parent = element.Parent; parent is not null; parent = parent.Parent)
+        {
+            if (parent.Name.LocalName == "Grid")
+            {
+                return (parent, rowOwner);
+            }
+
+            rowOwner = parent;
+        }
+
+        return null;
     }
 
     [Fact]
@@ -63,13 +92,31 @@ public sealed class Fr701UiContractTests
     [Trait("contract", "F701-1")]
     public void F701_1_视图模型暴露_OpenLogFolderCommand()
     {
-        var source = File.ReadAllText(RepoPaths.MainWindowViewModelSource);
+        // 命令由 [RelayCommand] 源生成器产出，不落在手写 .cs 文本里；
+        // 因此同时证明「视图绑定到该命令」与「VM 上有对应生成源」。
+        var document = XDocument.Load(RepoPaths.SettingsWindowAxaml);
+        var bound = document.Descendants()
+            .Where(element => element.Name.LocalName == "Button")
+            .Select(element => (string?)element.Attribute("Command") ?? string.Empty)
+            .Any(command => command.Contains("OpenLogFolderCommand", StringComparison.Ordinal));
 
-        if (!source.Contains("OpenLogFolderCommand", StringComparison.Ordinal))
+        if (!bound)
         {
             Assert.Fail(
-                "F701-1 未实现（W4）：MainWindowViewModel 未暴露 OpenLogFolderCommand。"
+                "F701-1 未实现（W4）：SettingsWindow 没有按钮绑定 OpenLogFolderCommand。"
                 + "这是功能缺失，不是测试缺陷；契约 §3.1 冻结了命令名供 UI 断言引用。");
+            return;
         }
+
+        var source = File.ReadAllText(RepoPaths.MainWindowViewModelSource);
+        var hasGeneratedCommand = Regex.IsMatch(
+            source,
+            @"\[RelayCommand[^\]]*\][\s\S]{0,500}?\bOpenLogFolder(?:Async)?\s*\(",
+            RegexOptions.CultureInvariant);
+
+        Assert.True(
+            hasGeneratedCommand,
+            "F701-1 未实现（W4）：MainWindowViewModel 上没有可生成 OpenLogFolderCommand 的 [RelayCommand] 方法。"
+            + "这是功能缺失，不是测试缺陷。");
     }
 }
